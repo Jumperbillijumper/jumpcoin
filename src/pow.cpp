@@ -41,13 +41,6 @@ unsigned int GetNextTargetRequired(const CBlockIndex* pindexLast, const Consensu
     if (pindexPrevPrev->pprev == nullptr)
         return nTargetLimit; // second block
 
-    // Mindiff for regtest
-    if (Params().GetChainType() == ChainType::REGTEST) {
-        arith_uint256 lowDiff;
-        lowDiff.SetCompact(0x207fffff);
-        return lowDiff.GetCompact();
-    }
-
     return CalculateNextTargetRequired(pindexPrev, pindexPrevPrev->GetBlockTime(), params, fProofOfStake);
 }
 

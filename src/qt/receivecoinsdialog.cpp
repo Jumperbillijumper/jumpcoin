@@ -3,6 +3,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <wallet/wallet.h>
+#include <chainparams.h>
+
+#include <limits>
 
 #include <qt/receivecoinsdialog.h>
 #include <qt/forms/ui_receivecoinsdialog.h>
@@ -93,9 +96,16 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
             ui->addressType->setItemData(index, tooltip, Qt::ToolTipRole);
             if (model->wallet().getDefaultAddressType() == type) ui->addressType->setCurrentIndex(index);
         };
-        add_address_type(OutputType::LEGACY, tr("Base58 (Legacy)"), tr("Not recommended due to higher fees and less protection against typos."));
-        add_address_type(OutputType::BECH32, tr("Bech32 (SegWit)"), tr("Generates a native segwit address (BIP-173). Some old wallets don't support it."));
-        if (model->wallet().taprootEnabled()) {
+        const Consensus::Params& consensus = Params().GetConsensus();
+        const bool segwit_active = (consensus.SegwitHeight != std::numeric_limits<int>::max());
+        const bool taproot_active = segwit_active &&
+            (consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime != Consensus::BIP9Deployment::NEVER_ACTIVE);
+
+        add_address_type(OutputType::LEGACY, tr("Base58 (Legacy)"), tr("Standard Jumpcoin Base58 address (J...)."));
+        if (segwit_active) {
+            add_address_type(OutputType::BECH32, tr("Bech32 (SegWit)"), tr("Generates a native segwit address (BIP-173). Some old wallets don't support it."));
+        }
+        if (taproot_active && model->wallet().taprootEnabled()) {
             add_address_type(OutputType::BECH32M, tr("Bech32m (Taproot)"), tr("Bech32m (BIP-350) is an upgrade to Bech32, wallet support is still limited."));
         }
 
