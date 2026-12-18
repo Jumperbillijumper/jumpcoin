@@ -185,8 +185,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          name: "Jumpcoin ${{ inputs.tag || github.ref_name }} (Core 28.4.1)"
+          name: "Jumpcoin ${{ inputs.tag || github.ref_name }} (Core 28.4.2)"
           draft: true
+          prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           files: artifacts/*
           body: |
-            Jumpcoin Core **${{ inputs.tag || github.ref_name }}** upgraded to Blackcoin More `v28.4.1` (Bitcoin Core 28 base), preserving Jumpcoin consensus rules and TX fee burn.
+            Jumpcoin Core **${{ inputs.tag || github.ref_name }}** upgraded to Blackcoin More `v28.4.2` (Bitcoin Core 28 base), preserving Jumpcoin consensus rules and TX fee burn.

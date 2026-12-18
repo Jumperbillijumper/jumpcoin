@@ -129,8 +129,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0;
 
-        consensus.nMinimumChainWork = uint256{"000000000000000000000000000000000000000000000019ef6ba06551c813ec"}; // block 1250000
-        consensus.defaultAssumeValid = uint256{}; // full verification for upgrade testing
+        consensus.nMinimumChainWork = uint256{"00000000000000000000000000000000000000000000001a07dc44bf89612551"}; // block 1254000
+        consensus.defaultAssumeValid = uint256{"09f31f20d9658595ea7e86981e52361b35d37cc921f1d6b47d626cf2e9b16745"}; // block 1254000
 
         consensus.nProtocolV1RetargetingFixedTime = 1696771811;
         consensus.nProtocolV2Time = 1696771812;
@@ -185,15 +185,17 @@ public:
                 { 750000, uint256{"877410f1f73f6a26746c895f47e21170a59741ed67689b6ad0ae3ac2c72e8145"}},
                 {1000000, uint256{"c0704a35abbec39f6b3f92dbab65ac19633638da19b2cbcc3dd2a07521547153"}},
                 {1250000, uint256{"ae04039a2bc32395c514ce08441df62a8764f85efa65a463c4fa52cc4e2df52a"}},
+                {1254000, uint256{"09f31f20d9658595ea7e86981e52361b35d37cc921f1d6b47d626cf2e9b16745"}},
             }
         };
 
         m_assumeutxo_data = {};
 
         chainTxData = ChainTxData{
-            .nTime    = 1797348192,
-            .tx_count = 2500000,
-            .dTxRate  = 0.04,
+            // Data from RPC: getchaintxstats 40500 09f31f20d9658595ea7e86981e52361b35d37cc921f1d6b47d626cf2e9b16745
+            .nTime    = 1797604480,
+            .tx_count = 2553711,
+            .dTxRate  = 0.02973338031477566,
         };
 
         // Jumpcoin devfund p2sh/p2pkh address
