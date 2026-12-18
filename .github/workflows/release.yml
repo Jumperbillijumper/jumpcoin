@@ -1,0 +1,178 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v2.0.1)"
+        required: false
+        default: "v2.0.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-x86_64:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag_clean=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux x86_64 daemon and Qt5 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libtool autotools-dev automake pkg-config \
+            libssl-dev libevent-dev bsdmainutils libboost-all-dev libdb++-dev \
+            libqt5gui5 libqt5core5a libqt5dbus5 qttools5-dev qttools5-dev-tools \
+            libprotobuf-dev protobuf-compiler libqrencode-dev
+
+      - name: Build and package Linux x86_64 binaries
+        run: |
+          ./autogen.sh
+          ./configure --with-gui=qt5 --with-incompatible-bdb --disable-tests
+          make -j"$(nproc)"
+          strip src/jumpcoind src/jumpcoin-cli src/jumpcoin-tx src/qt/jumpcoin-qt
+          PKG="jumpcoin-${{ steps.meta.outputs.tag_clean }}-x86_64-linux-gnu"
+          mkdir -p "dist/${PKG}/bin"
+          cp src/jumpcoind src/jumpcoin-cli src/jumpcoin-tx src/qt/jumpcoin-qt "dist/${PKG}/bin/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload Linux x86_64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/*.tar.gz
+
+  build-win64:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag_clean=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install MinGW-w64 cross-compile dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libtool autotools-dev automake pkg-config \
+            bsdmainutils curl git g++-mingw-w64-x86-64-posix zip
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Build depends and package Win64 binaries
+        run: |
+          make -C depends HOST=x86_64-w64-mingw32 -j"$(nproc)"
+          ./autogen.sh
+          CONFIG_SITE="$PWD/depends/x86_64-w64-mingw32/share/config.site" ./configure --prefix="$PWD/depends/x86_64-w64-mingw32" --disable-tests
+          make -j"$(nproc)"
+          PKG="jumpcoin-${{ steps.meta.outputs.tag_clean }}-win64"
+          mkdir -p "dist/${PKG}"
+          cp src/jumpcoind.exe src/jumpcoin-cli.exe src/jumpcoin-tx.exe src/qt/jumpcoin-qt.exe "dist/${PKG}/"
+          (cd dist && zip -r "${PKG}.zip" "${PKG}")
+
+      - name: Upload Win64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-win64
+          path: dist/*.zip
+
+  build-linux-aarch64:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag_clean=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install ARM64 cross-compile dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libtool autotools-dev automake pkg-config \
+            bsdmainutils curl git g++-aarch64-linux-gnu binutils-aarch64-linux-gnu
+
+      - name: Build depends and package Linux ARM64 binaries
+        run: |
+          make -C depends HOST=aarch64-linux-gnu -j"$(nproc)"
+          ./autogen.sh
+          CONFIG_SITE="$PWD/depends/aarch64-linux-gnu/share/config.site" ./configure --prefix="$PWD/depends/aarch64-linux-gnu" --disable-tests
+          make -j"$(nproc)"
+          PKG="jumpcoin-${{ steps.meta.outputs.tag_clean }}-aarch64-linux-gnu"
+          mkdir -p "dist/${PKG}/bin"
+          cp src/jumpcoind src/jumpcoin-cli src/jumpcoin-tx src/qt/jumpcoin-qt "dist/${PKG}/bin/"
+          tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+
+      - name: Upload Linux ARM64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-aarch64
+          path: dist/*.tar.gz
+
+  publish-draft-release:
+    needs: [build-linux-x86_64, build-win64, build-linux-aarch64]
+    if: ${{ always() && needs.build-linux-x86_64.result == 'success' }}
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "Jumpcoin ${{ inputs.tag || github.ref_name }} (Core 13.2.1)"
+          draft: true
+          files: artifacts/*
+          body: |
+            Maintenance & Security Release **v2.0.1 (Jumpcoin Core 13.2.1)** — 100% consensus-compatible (no hardfork, TX fee burn & PoS rules unchanged).
+
+            ### Highlights
+            - Updated verified mainnet checkpoints up to block `1,250,000` and raised `nMinimumChainWork`
+            - Added `explorer.jumpcoin.net` DNS seed & refreshed live `SeedSpec6` fallback peers
+            - Fixed `CRegTestParams` genesis PoW and build script permissions (`+x`)
+            - Replaced deprecated OpenSSL SHA256 calls in Scrypt with internal `CSHA256`
