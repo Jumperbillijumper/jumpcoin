@@ -20,7 +20,7 @@ using util::Join;
  * for both bitcoind and bitcoin-qt, to make it harder for attackers to
  * target servers or GUI users specifically.
  */
-const std::string CLIENT_NAME("Blackcoin More");
+const std::string CLIENT_NAME("Jumpcoin");
 
 
 #ifdef HAVE_BUILD_INFO
@@ -86,19 +86,19 @@ std::string CopyrightHolders(const std::string& strPrefix)
     std::string strCopyrightHolders =
         strPrefix + "The Bitcoin Core developers" +
         "\n" + strPrefix + "The Blackcoin developers" +
-        "\n" + strPrefix + "The Blackcoin More developers";
+        "\n" + strPrefix + "The Jumpcoin developers";
     return strCopyrightHolders;
 }
 
 std::string LicenseInfo()
 {
-    const std::string URL_SOURCE_CODE = "<https://github.com/CoinBlack/blackcoin-more>";
+    const std::string URL_SOURCE_CODE = "<https://github.com/Jumperbillijumper/jumpcoin>";
 
     return strprintf(_("Copyright (C) 2009-%i The Bitcoin Core Developers").translated, COPYRIGHT_YEAR) +
            "\n" +
            strprintf(_("Copyright (C) 2014-%i The Blackcoin Developers").translated, 2018) +
            "\n" +
-           strprintf(_("Copyright (C) 2018-%i The Blackcoin More Developers").translated, COPYRIGHT_YEAR) +
+           strprintf(_("Copyright (C) 2018-%i The Jumpcoin Developers").translated, COPYRIGHT_YEAR) +
            "\n" +
            "\n" +
            strprintf(_("Please contribute if you find %s useful. "

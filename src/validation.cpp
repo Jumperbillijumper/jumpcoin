@@ -1968,15 +1968,15 @@ CAmount GetBlockSubsidy(int nHeight, const Consensus::Params& consensusParams, b
     return GetProofOfWorkSubsidy();
 }
 
-// Blackcoin
+// Jumpcoin
 CAmount GetProofOfWorkSubsidy()
 {
-    return 10000 * COIN;
+    return 5420 * COIN;
 }
 
 CAmount GetProofOfStakeSubsidy()
 {
-    return COIN * 3 / 2;
+    return COIN * 2;
 }
 
 CoinsViews::CoinsViews(DBParams db_params, CoinsViewOptions options)
@@ -4437,13 +4437,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
                 return state.Invalid(BlockValidationResult::BLOCK_HEADER_SYNC, "older-than-checkpoint");
         }
 
-        if (!CheckBlockHeader(block, state, GetConsensus(), chainstate, !fProofOfStake))
-        {
-            LogPrint(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
-            return false;
-        }
-
-        // Get prev block index
+        // Get prev block index first so Jumpcoin wire headers (> nLastPOWBlock) infer PoS accurately
         CBlockIndex* pindexPrev = nullptr;
         BlockMap::iterator mi{m_blockman.m_block_index.find(block.hashPrevBlock)};
         if (mi == m_blockman.m_block_index.end()) {
@@ -4455,6 +4449,17 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             LogPrint(BCLog::VALIDATION, "header %s has prev block invalid: %s\n", hash.ToString(), block.hashPrevBlock.ToString());
             return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
         }
+        if (pindexPrev->nHeight + 1 > GetConsensus().nLastPOWBlock) {
+            fProofOfStake = true;
+            fSetAsProofOfStake = true;
+        }
+
+        if (!CheckBlockHeader(block, state, GetConsensus(), chainstate, !fProofOfStake))
+        {
+            LogPrint(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
+            return false;
+        }
+
         if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev, chainstate.m_chain, fSetAsProofOfStake)) {
             LogPrint(BCLog::VALIDATION, "%s: Consensus::ContextualCheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
             return false;

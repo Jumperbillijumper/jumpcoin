@@ -2,10 +2,10 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-bin_PROGRAMS += qt/blackmore-qt
+bin_PROGRAMS += qt/jumpcoin-qt
 
 if BUILD_BITCOIN_GUI
-  bin_PROGRAMS += blackmore-gui
+  bin_PROGRAMS += jumpcoin-gui
 endif
 
 EXTRA_LIBRARIES += qt/libbitcoinqt.a
@@ -318,43 +318,43 @@ QT_FORMS_H=$(join $(dir $(QT_FORMS_UI)),$(addprefix ui_, $(notdir $(QT_FORMS_UI:
 # Most files will depend on the forms and moc files as includes. Generate them
 # before anything else.
 $(QT_MOC): $(QT_FORMS_H)
-$(qt_libbitcoinqt_a_OBJECTS) $(qt_blackmore_qt_OBJECTS) $(blackmore_gui_OBJECTS) : | $(QT_MOC)
+$(qt_libbitcoinqt_a_OBJECTS) $(qt_jumpcoin_qt_OBJECTS) $(jumpcoin_gui_OBJECTS) : | $(QT_MOC)
 
-# blackmore-qt and blackmore-gui binaries #
-blackmore_qt_cppflags = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(BITCOIN_QT_INCLUDES) \
+# jumpcoin-qt and jumpcoin-gui binaries #
+jumpcoin_qt_cppflags = $(AM_CPPFLAGS) $(BITCOIN_INCLUDES) $(BITCOIN_QT_INCLUDES) \
   $(QT_INCLUDES) $(QR_CFLAGS)
-blackmore_qt_cxxflags = $(AM_CXXFLAGS) $(QT_PIE_FLAGS)
+jumpcoin_qt_cxxflags = $(AM_CXXFLAGS) $(QT_PIE_FLAGS)
 
-blackmore_qt_sources = qt/main.cpp
+jumpcoin_qt_sources = qt/main.cpp
 if TARGET_WINDOWS
-  blackmore_qt_sources += $(BITCOIN_QT_RC)
+  jumpcoin_qt_sources += $(BITCOIN_QT_RC)
 endif
-blackmore_qt_ldadd = qt/libbitcoinqt.a $(LIBBITCOIN_NODE)
+jumpcoin_qt_ldadd = qt/libbitcoinqt.a $(LIBBITCOIN_NODE)
 if ENABLE_WALLET
-blackmore_qt_ldadd += $(LIBBITCOIN_UTIL) $(LIBBITCOIN_WALLET) $(LIBBITCOIN_NODE)
+jumpcoin_qt_ldadd += $(LIBBITCOIN_UTIL) $(LIBBITCOIN_WALLET) $(LIBBITCOIN_NODE)
 endif
 if ENABLE_ZMQ
-blackmore_qt_ldadd += $(LIBBITCOIN_ZMQ) $(ZMQ_LIBS)
+jumpcoin_qt_ldadd += $(LIBBITCOIN_ZMQ) $(ZMQ_LIBS)
 endif
-blackmore_qt_ldadd += $(LIBBITCOIN_CLI) $(LIBBITCOIN_COMMON) $(LIBBITCOIN_UTIL) $(LIBBITCOIN_CONSENSUS) $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBLEVELDB) $(LIBMEMENV) \
+jumpcoin_qt_ldadd += $(LIBBITCOIN_CLI) $(LIBBITCOIN_COMMON) $(LIBBITCOIN_UTIL) $(LIBBITCOIN_CONSENSUS) $(LIBBITCOIN_CRYPTO) $(LIBUNIVALUE) $(LIBLEVELDB) $(LIBMEMENV) \
   $(QT_LIBS) $(QT_DBUS_LIBS) $(QR_LIBS) $(BDB_LIBS) $(MINIUPNPC_LIBS) $(NATPMP_LIBS) $(LIBSECP256K1) \
   $(EVENT_PTHREADS_LIBS) $(EVENT_LIBS) $(SQLITE_LIBS)
-blackmore_qt_ldflags = $(RELDFLAGS) $(AM_LDFLAGS) $(QT_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) $(PTHREAD_FLAGS)
-blackmore_qt_libtoolflags = $(AM_LIBTOOLFLAGS) --tag CXX
+jumpcoin_qt_ldflags = $(RELDFLAGS) $(AM_LDFLAGS) $(QT_LDFLAGS) $(LIBTOOL_APP_LDFLAGS) $(PTHREAD_FLAGS)
+jumpcoin_qt_libtoolflags = $(AM_LIBTOOLFLAGS) --tag CXX
 
-qt_blackmore_qt_CPPFLAGS = $(blackmore_qt_cppflags)
-qt_blackmore_qt_CXXFLAGS = $(blackmore_qt_cxxflags)
-qt_blackmore_qt_SOURCES = $(blackmore_qt_sources) init/bitcoin-qt.cpp
-qt_blackmore_qt_LDADD = $(blackmore_qt_ldadd)
-qt_blackmore_qt_LDFLAGS = $(blackmore_qt_ldflags)
-qt_blackmore_qt_LIBTOOLFLAGS = $(blackmore_qt_libtoolflags)
+qt_jumpcoin_qt_CPPFLAGS = $(jumpcoin_qt_cppflags)
+qt_jumpcoin_qt_CXXFLAGS = $(jumpcoin_qt_cxxflags)
+qt_jumpcoin_qt_SOURCES = $(jumpcoin_qt_sources) init/bitcoin-qt.cpp
+qt_jumpcoin_qt_LDADD = $(jumpcoin_qt_ldadd)
+qt_jumpcoin_qt_LDFLAGS = $(jumpcoin_qt_ldflags)
+qt_jumpcoin_qt_LIBTOOLFLAGS = $(jumpcoin_qt_libtoolflags)
 
-blackmore_gui_CPPFLAGS = $(blackmore_qt_cppflags)
-blackmore_gui_CXXFLAGS = $(blackmore_qt_cxxflags)
-blackmore_gui_SOURCES = $(blackmore_qt_sources) init/bitcoin-gui.cpp
-blackmore_gui_LDADD = $(blackmore_qt_ldadd) $(LIBBITCOIN_IPC) $(LIBBITCOIN_UTIL) $(LIBMULTIPROCESS_LIBS)
-blackmore_gui_LDFLAGS = $(blackmore_qt_ldflags)
-blackmore_gui_LIBTOOLFLAGS = $(blackmore_qt_libtoolflags)
+jumpcoin_gui_CPPFLAGS = $(jumpcoin_qt_cppflags)
+jumpcoin_gui_CXXFLAGS = $(jumpcoin_qt_cxxflags)
+jumpcoin_gui_SOURCES = $(jumpcoin_qt_sources) init/bitcoin-gui.cpp
+jumpcoin_gui_LDADD = $(jumpcoin_qt_ldadd) $(LIBBITCOIN_IPC) $(LIBBITCOIN_UTIL) $(LIBMULTIPROCESS_LIBS)
+jumpcoin_gui_LDFLAGS = $(jumpcoin_qt_ldflags)
+jumpcoin_gui_LIBTOOLFLAGS = $(jumpcoin_qt_libtoolflags)
 
 #locale/foo.ts -> locale/foo.qm
 QT_QM=$(QT_TS:.ts=.qm)
@@ -392,10 +392,10 @@ CLEAN_QT = $(nodist_qt_libbitcoinqt_a_SOURCES) $(QT_QM) $(QT_FORMS_H) qt/*.gcda 
 
 CLEANFILES += $(CLEAN_QT)
 
-blackmore_qt_clean: FORCE
-	rm -f $(CLEAN_QT) $(qt_libbitcoinqt_a_OBJECTS) $(qt_blackmore_qt_OBJECTS) qt/blackmore-qt$(EXEEXT) $(LIBBITCOINQT)
+jumpcoin_qt_clean: FORCE
+	rm -f $(CLEAN_QT) $(qt_libbitcoinqt_a_OBJECTS) $(qt_jumpcoin_qt_OBJECTS) qt/jumpcoin-qt$(EXEEXT) $(LIBBITCOINQT)
 
-blackmore_qt : qt/blackmore-qt$(EXEEXT)
+jumpcoin_qt : qt/jumpcoin-qt$(EXEEXT)
 
 ui_%.h: %.ui
 	@test -f $(UIC) || (echo "uic $(UIC) not found, but is required for generating ui headers"; exit 1)

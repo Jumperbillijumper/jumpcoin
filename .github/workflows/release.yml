@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v28.4.1)"
+        required: false
+        default: "v28.4.1"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    continue-on-error: ${{ matrix.target != 'x86_64-linux-gnu' }}
+    env:
+      SDK_URL: https://bitcoincore.org/depends-sources/sdks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-linux-gnu
+            host: x86_64-pc-linux-gnu
+            packages: "g++ binutils"
+            config_opts: "--enable-sse2 LDFLAGS=-static-libstdc++"
+            goal: "install-strip"
+            pkg_format: "tar.gz"
+          - target: aarch64-linux-gnu
+            host: aarch64-linux-gnu
+            packages: "g++-aarch64-linux-gnu binutils-aarch64-linux-gnu"
+            config_opts: "LDFLAGS=-static-libstdc++"
+            goal: "install-strip"
+            pkg_format: "tar.gz"
+          - target: arm-linux-gnueabihf
+            host: arm-linux-gnueabihf
+            packages: "g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf"
+            config_opts: "LDFLAGS=-static-libstdc++"
+            goal: "install-strip"
+            pkg_format: "tar.gz"
+          - target: riscv64-linux-gnu
+            host: riscv64-linux-gnu
+            packages: "g++-riscv64-linux-gnu binutils-riscv64-linux-gnu"
+            config_opts: "LDFLAGS=-static-libstdc++"
+            goal: "install-strip"
+            pkg_format: "tar.gz"
+          - target: x86_64-w64-mingw32
+            host: x86_64-w64-mingw32
+            packages: "nsis g++-mingw-w64-x86-64-posix zip"
+            config_opts: "--enable-sse2 LDFLAGS=-static-libgcc"
+            goal: "install-strip deploy"
+            pkg_format: "zip"
+          - target: arm64-apple-darwin
+            host: arm64-apple-darwin
+            packages: "clang lld llvm g++ zip"
+            config_opts: ""
+            goal: "install-strip deploy"
+            sdk: "15.0-15A240d"
+            pkg_format: "zip"
+          - target: x86_64-apple-darwin
+            host: x86_64-apple-darwin
+            packages: "clang lld llvm g++ zip"
+            config_opts: "--enable-sse2"
+            goal: "install-strip deploy"
+            sdk: "15.0-15A240d"
+            pkg_format: "zip"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "tag_clean=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libtool autotools-dev automake pkg-config \
+            bsdmainutils cmake curl git make patch python3 xz-utils bison gperf \
+            ${{ matrix.packages }}
+          if [ "${{ matrix.host }}" = "x86_64-w64-mingw32" ]; then
+            sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+            sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          fi
+
+      - name: macOS SDK cache
+        if: matrix.sdk != ''
+        uses: actions/cache@v4
+        with:
+          path: ./depends/sdk-sources
+          key: ${{ matrix.target }}-sdk-${{ matrix.sdk }}
+
+      - name: Install macOS SDK
+        if: matrix.sdk != ''
+        run: |
+          mkdir -p ./depends/sdk-sources ./depends/SDKs
+          if [ ! -f "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz" ]; then
+            curl --location --fail "$SDK_URL/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz" \
+              -o "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz"
+          fi
+          tar -C depends/SDKs -xzf "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz"
+
+      - name: Depends cache
+        uses: actions/cache@v4
+        with:
+          path: ./depends/built
+          key: ${{ matrix.target }}-depends-${{ hashFiles('depends/packages/*', 'depends/hosts/*') }}
+
+      - name: Build depends
+        run: |
+          find . \( -name "*.sh" -o -name "config.guess" -o -name "config.sub" \) -exec chmod +x {} +
+          make -C depends HOST=${{ matrix.host }} -j"$(nproc)"
+
+      - name: Configure and build Jumpcoin
+        run: |
+          ./autogen.sh
+          CONFIG_SITE="$PWD/depends/${{ matrix.host }}/share/config.site" ./configure \
+            --prefix="$PWD/depends/${{ matrix.host }}" \
+            --without-bdb --with-sqlite=yes --disable-tests --disable-bench --disable-fuzz-binary --disable-man \
+            ${{ matrix.config_opts }} || ( cat config.log && false )
+          for goal in ${{ matrix.goal }}; do
+            make -j"$(nproc)" "$goal" || { echo "Build failure. Verbose retry:"; make "$goal" V=1; false; }
+          done
+
+      - name: Package release archive
+        run: |
+          PKG="jumpcoin-${{ steps.meta.outputs.tag_clean }}-${{ matrix.target }}"
+          mkdir -p "release-dist/${PKG}"
+          cp -r "depends/${{ matrix.host }}/bin" "release-dist/${PKG}/"
+          if [ -d "dist/Jumpcoin-Qt.app" ]; then
+            cp -R "dist/Jumpcoin-Qt.app" "release-dist/${PKG}/"
+          fi
+          for f in *-setup.exe *.zip; do
+            [ -f "$f" ] && cp "$f" "release-dist/" || true
+          done
+          if [ "${{ matrix.pkg_format }}" = "tar.gz" ]; then
+            tar -C release-dist -czf "release-dist/${PKG}.tar.gz" "${PKG}"
+          else
+            (cd release-dist && zip -r "${PKG}.zip" "${PKG}")
+          fi
+          ls -lh release-dist/
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: |
+            release-dist/*.tar.gz
+            release-dist/*.zip
+            release-dist/*-setup.exe
+          if-no-files-found: warn
+
+  publish-draft-release:
+    needs: [build]
+    if: ${{ always() && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Draft GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          name: "Jumpcoin ${{ inputs.tag || github.ref_name }} (Core 28.4.1)"
+          draft: true
+          files: artifacts/*
+          body: |
+            Jumpcoin Core **${{ inputs.tag || github.ref_name }}** upgraded to Blackcoin More `v28.4.1` (Bitcoin Core 28 base), preserving Jumpcoin consensus rules and TX fee burn.

@@ -104,14 +104,14 @@ static int AppInitRawTx(int argc, char* argv[])
 
     if (argc < 2 || HelpRequested(gArgs) || gArgs.IsArgSet("-version")) {
         // First part of help message is specific to this utility
-        std::string strUsage = PACKAGE_NAME " blackmore-tx utility version " + FormatFullVersion() + "\n";
+        std::string strUsage = PACKAGE_NAME " jumpcoin-tx utility version " + FormatFullVersion() + "\n";
 
         if (gArgs.IsArgSet("-version")) {
             strUsage += FormatParagraph(LicenseInfo());
         } else {
             strUsage += "\n"
-                "Usage:  blackmore-tx [options] <hex-tx> [commands]  Update hex-encoded blackcoin transaction\n"
-                "or:     blackmore-tx [options] -create [commands]   Create hex-encoded blackcoin transaction\n"
+                "Usage:  jumpcoin-tx [options] <hex-tx> [commands]  Update hex-encoded jumpcoin transaction\n"
+                "or:     jumpcoin-tx [options] -create [commands]   Create hex-encoded jumpcoin transaction\n"
                 "\n";
             strUsage += gArgs.GetHelpMessage();
         }

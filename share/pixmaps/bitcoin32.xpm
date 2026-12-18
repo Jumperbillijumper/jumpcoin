@@ -1,5 +1,5 @@
 /* XPM */
-static char * blackcoin32_xpm[] = {
+static char * jumpcoin32_xpm[] = {
 "32 32 231 2",
 "  	c None",
 ". 	c #BB9645",

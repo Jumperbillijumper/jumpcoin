@@ -342,33 +342,39 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
                         break;
                     }
                 }
-                scriptCarrier = CScript() << OP_RETURN << ToByteVector(minterPubKey);
-
-                // Automatically upgrade legacy P2PK kernels to P2PKH rewards
-                if (whichType == TxoutType::PUBKEY) {
-                    scriptPubKeyOut = GetScriptForDestination(PKHash(CPubKey(vSolutions[0])));
-                } else {
-                    scriptPubKeyOut = scriptPubKeyKernel;
-                }
-
                 txNew.nTime -= n;
                 txNew.vin.push_back(CTxIn(pcoin.first->GetHash(), pcoin.second));
                 nCredit += pcoin.first->tx->vout[pcoin.second].nValue;
                 vwtxPrev.push_back(pcoin.first->tx);
 
-                // Append timestamp to OP_RETURN carrier
-                uint32_t nTime = txNew.nTime;
-                unsigned char timeBytes[4] = {
-                    static_cast<unsigned char>(nTime & 0xff),
-                    static_cast<unsigned char>((nTime >> 8) & 0xff),
-                    static_cast<unsigned char>((nTime >> 16) & 0xff),
-                    static_cast<unsigned char>((nTime >> 24) & 0xff)
-                };
-                scriptCarrier << std::vector<unsigned char>(timeBytes, timeBytes + 4);
+                if (Params().GetConsensus().IsProtocolV3_2(txNew.nTime)) {
+                    scriptCarrier = CScript() << OP_RETURN << ToByteVector(minterPubKey);
 
-                // OP_RETURN carrier in vout[1], reward in vout[2]
-                txNew.vout.push_back(CTxOut(0, scriptCarrier));
-                txNew.vout.push_back(CTxOut(0, scriptPubKeyOut));
+                    // Automatically upgrade legacy P2PK kernels to P2PKH rewards
+                    if (whichType == TxoutType::PUBKEY) {
+                        scriptPubKeyOut = GetScriptForDestination(PKHash(CPubKey(vSolutions[0])));
+                    } else {
+                        scriptPubKeyOut = scriptPubKeyKernel;
+                    }
+
+                    // Append timestamp to OP_RETURN carrier
+                    uint32_t nTime = txNew.nTime;
+                    unsigned char timeBytes[4] = {
+                        static_cast<unsigned char>(nTime & 0xff),
+                        static_cast<unsigned char>((nTime >> 8) & 0xff),
+                        static_cast<unsigned char>((nTime >> 16) & 0xff),
+                        static_cast<unsigned char>((nTime >> 24) & 0xff)
+                    };
+                    scriptCarrier << std::vector<unsigned char>(timeBytes, timeBytes + 4);
+
+                    // OP_RETURN carrier in vout[1], reward in vout[2]
+                    txNew.vout.push_back(CTxOut(0, scriptCarrier));
+                    txNew.vout.push_back(CTxOut(0, scriptPubKeyOut));
+                } else {
+                    // Legacy pre-v3.2 coinstake layout: P2PK in vout[1] (compatible with Jumpcoin 13.2.x)
+                    scriptPubKeyOut = CScript() << ToByteVector(minterPubKey) << OP_CHECKSIG;
+                    txNew.vout.push_back(CTxOut(0, scriptPubKeyOut));
+                }
                 LogPrint(BCLog::COINSTAKE, "[%s] CreateCoinStake: added kernel type=%d\n", wallet.GetName(), (int)whichType);
                 fKernelFound = true;
 
@@ -395,6 +401,8 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
     // so matching scriptPubKeyKernel alone would miss them.
     // P2PK sweep applies only to PUBKEYHASH kernels (the type that historically
     // produced P2PK rewards).
+    const bool useOpReturnCarrier = Params().GetConsensus().IsProtocolV3_2(txNew.nTime);
+    const size_t baseVoutCount = useOpReturnCarrier ? 3u : 2u;
     CScript scriptPubKeyP2PK = CScript() << ToByteVector(minterPubKey) << OP_CHECKSIG;
     bool combineP2PK = (whichType == TxoutType::PUBKEYHASH);
 
@@ -403,7 +411,7 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
         // Attempt to add more inputs. Only add coins whose script matches the
         // current kernel script (same-type combining), or for P2PKH kernels
         // additionally match legacy P2PK rewards derived from the same SignKey.
-        if (txNew.vout.size() == 3 && (pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyKernel
+        if (txNew.vout.size() == baseVoutCount && (pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyKernel
             || (combineP2PK && pcoin.first->tx->vout[pcoin.second].scriptPubKey == scriptPubKeyP2PK))
             && COutPoint(pcoin.first->GetHash(), pcoin.second) != txNew.vin[0].prevout)
         {
@@ -433,12 +441,12 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
         }
     }
 
-    // Calculate reward
-    CAmount nReward = nFees + GetProofOfStakeSubsidy();
+    // Calculate reward (Jumpcoin: burn TX fees when DevFund donation is active)
+    bool isDevFundEnabled = (wallet.m_donation_percentage > 0 && !Params().GetDevFundAddress().empty()) ? true : false;
+    CAmount nReward = isDevFundEnabled ? GetProofOfStakeSubsidy() : (nFees + GetProofOfStakeSubsidy());
     if (nReward < 0)
         return false;
 
-    bool isDevFundEnabled = (wallet.m_donation_percentage > 0 && !Params().GetDevFundAddress().empty()) ? true : false;
     CAmount nDevCredit = 0;
     CAmount nMinerCredit = 0;
 
@@ -454,25 +462,24 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
     }
 
     // Split stake
-    if (nCredit >= GetStakeSplitThreshold())
+    const bool splitStake = (nCredit >= GetStakeSplitThreshold());
+    if (splitStake)
         txNew.vout.push_back(CTxOut(0, scriptPubKeyOut));
 
     if (isDevFundEnabled)
         txNew.vout.push_back(CTxOut(0, Params().GetDevRewardScript()));
 
-    // Set output amount
-    // Reward is always at vout[2] (vout[0]=marker, vout[1]=OP_RETURN carrier)
-    if (txNew.vout.size() == (isDevFundEnabled ? 5u : 4u)) {
-        txNew.vout[2].nValue = (nCredit / 2 / CENT) * CENT;
-        txNew.vout[3].nValue = nCredit - txNew.vout[2].nValue;
+    // Set output amount: reward starts at vout[2] with OP_RETURN carrier, or vout[1] for legacy P2PK
+    const size_t rewardIdx = useOpReturnCarrier ? 2u : 1u;
+    if (splitStake) {
+        txNew.vout[rewardIdx].nValue = (nCredit / 2 / CENT) * CENT;
+        txNew.vout[rewardIdx + 1].nValue = nCredit - txNew.vout[rewardIdx].nValue;
         if (isDevFundEnabled)
-            txNew.vout[4].nValue = nDevCredit;
-    }
-    else
-    {
-        txNew.vout[2].nValue = nCredit;
+            txNew.vout[rewardIdx + 2].nValue = nDevCredit;
+    } else {
+        txNew.vout[rewardIdx].nValue = nCredit;
         if (isDevFundEnabled)
-            txNew.vout[3].nValue = nDevCredit;
+            txNew.vout[rewardIdx + 1].nValue = nDevCredit;
     }
 
     // Sign

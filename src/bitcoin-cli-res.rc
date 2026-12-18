@@ -14,14 +14,14 @@ BEGIN
     BEGIN
         BLOCK "040904E4" // U.S. English - multilingual (hex)
         BEGIN
-            VALUE "CompanyName",        "Blackcoin"
-            VALUE "FileDescription",    "blackmore-cli (JSON-RPC client for " PACKAGE_NAME ")"
+            VALUE "CompanyName",        "Jumpcoin"
+            VALUE "FileDescription",    "jumpcoin-cli (JSON-RPC client for " PACKAGE_NAME ")"
             VALUE "FileVersion",        PACKAGE_VERSION
-            VALUE "InternalName",       "blackmore-cli"
+            VALUE "InternalName",       "jumpcoin-cli"
             VALUE "LegalCopyright",     COPYRIGHT_STR
             VALUE "LegalTrademarks1",   "Distributed under the MIT software license, see the accompanying file COPYING or http://www.opensource.org/licenses/mit-license.php."
-            VALUE "OriginalFilename",   "blackmore-cli.exe"
-            VALUE "ProductName",        "blackmore-cli"
+            VALUE "OriginalFilename",   "jumpcoin-cli.exe"
+            VALUE "ProductName",        "jumpcoin-cli"
             VALUE "ProductVersion",     PACKAGE_VERSION
         END
     END

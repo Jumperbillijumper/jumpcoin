@@ -88,8 +88,8 @@ static CBlock CreateGenesisBlock(const char* pszTimestamp, const CScript& genesi
  */
 static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits, int32_t nVersion, const CAmount& genesisReward)
 {
-    const char* pszTimestamp = "20 Feb 2014 Bitcoin ATMs come to USA";
-    const CScript genesisOutputScript = CScript() << ParseHex("04678afdb0fe5548271967f1a67130b7105cd6a828e03909a67962e0ea1f61deb649f6bc3f4cef38c4f35504e51ec112de5c384df7ba0b8d578a4c702b6bf11d5f") << OP_CHECKSIG;
+    const char* pszTimestamp = "So sad to code on Valentine's Day";
+    const CScript genesisOutputScript = CScript() << ParseHex("048ceec1606a79da1de9dd1358d547521bd0975141331d7aa37d696e95d0a12c1bfa6ddca048b1503bc351d8cb198df249fe60a78307c5c475528ce28b76405624") << OP_CHECKSIG;
     return CreateGenesisBlock(pszTimestamp, genesisOutputScript, nTime, nNonce, nBits, nVersion, genesisReward);
 }
 
@@ -103,78 +103,73 @@ public:
         consensus.signet_blocks = false;
         consensus.signet_challenge.clear();
         consensus.nMaxReorganizationDepth = 500;
-        consensus.CSVHeight = 4908715;
-        consensus.SegwitHeight = 5805000;
-        consensus.MinBIP9WarningHeight = 5820000; // segwit activation height + miner confirmation window
+        consensus.CSVHeight = std::numeric_limits<int>::max();
+        consensus.SegwitHeight = std::numeric_limits<int>::max();
+        consensus.MinBIP9WarningHeight = std::numeric_limits<int>::max();
         consensus.powLimit = uint256{"00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.posLimit = uint256{"00000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.posLimitV2 = uint256{"000000000000ffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nTargetTimespan = 16 * 60; // 16 mins
         consensus.nTargetSpacingV1 = 60;
-        consensus.nTargetSpacing = 64;
+        consensus.nTargetSpacing = 60;
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.enforce_BIP94 = false;
         consensus.fPowNoRetargeting = false;
         consensus.fPoSNoRetargeting = false;
-        consensus.nRuleChangeActivationThreshold = 12000; // 80% of 15000
-        consensus.nMinerConfirmationWindow = 15000; // nTargetTimespan / nTargetSpacing * 1000
+        consensus.nRuleChangeActivationThreshold = 1916; // 95% of 2016
+        consensus.nMinerConfirmationWindow = 2016; // nTargetTimespan / nTargetSpacing
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
-        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0; // No activation delay
+        consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].min_activation_height = 0;
 
-        // Deployment of Taproot (BIPs 340-342)
+        // Taproot inactive on Jumpcoin mainnet
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].bit = 2;
-        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime = 1783832400; // Sunday, July 12, 2026 at 5:00:00 AM CET
+        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
-        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
+        consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0;
 
-        consensus.nMinimumChainWork = uint256{"00000000000000000000000000000000000000000000053e76941638097bf6ab"}; // block 6119546
-        consensus.defaultAssumeValid = uint256{"312d3921b8527d96c1f8f7b241e17bde843f01dc5012c71ff97a60d9a51ba945"}; // block 6119546
+        consensus.nMinimumChainWork = uint256{"000000000000000000000000000000000000000000000019ef6ba06551c813ec"}; // block 1250000
+        consensus.defaultAssumeValid = uint256{}; // full verification for upgrade testing
 
-        consensus.nProtocolV1RetargetingFixedTime = 1395631999;
-        consensus.nProtocolV2Time = 1407053625;
-        consensus.nProtocolV3Time = 1444028400;
-        consensus.nProtocolV3_1Time = 1713938400;
-        consensus.nProtocolV3_2Time = 1796043600; // Monday, November 30, 2026 13:00:00 UTC
-        consensus.nLastPOWBlock = 10000;
+        consensus.nProtocolV1RetargetingFixedTime = 1696771811;
+        consensus.nProtocolV2Time = 1696771812;
+        consensus.nProtocolV3Time = 1696771813;
+        consensus.nProtocolV3_1Time = 4102437600;
+        consensus.nProtocolV3_2Time = 4102437600;
+        consensus.nLastPOWBlock = 500;
         consensus.nStakeTimestampMask = 0xf; // 15
-        consensus.nCoinbaseMaturity = 500;
+        consensus.nCoinbaseMaturity = 100;
 
-        /**
-         * The message start string is designed to be unlikely to occur in normal data.
-         * The characters are rarely used upper ASCII, not valid as UTF-8, and produce
-         * a large 32-bit integer with any alignment.
-         */
-        pchMessageStart[0] = 0x70;
-        pchMessageStart[1] = 0x35;
-        pchMessageStart[2] = 0x22;
-        pchMessageStart[3] = 0x05;
-        nDefaultPort = 15714;
-        m_assumed_blockchain_size = 20;
+        pchMessageStart[0] = 0xe7;
+        pchMessageStart[1] = 0xe3;
+        pchMessageStart[2] = 0xe2;
+        pchMessageStart[3] = 0xe1;
+        nDefaultPort = 31242;
+        m_assumed_blockchain_size = 5;
 
-        genesis = CreateGenesisBlock(1393221600, 164482, 0x1e0fffff, 1, 0);
+        genesis = CreateGenesisBlock(1696771811, 1010055, 0x1e0fffff, 1, 0);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"000001faef25dec4fbcf906e6242621df2c183bf232f263d0ba5b101911e4563"});
-        assert(genesis.hashMerkleRoot == uint256{"12630d16a97f24b287c8c2594dda5fb98c9e6c70fc61d44191931ea2aa08dc90"});
+        assert(consensus.hashGenesisBlock == uint256{"00000fa4edca746cef5d3e903ca8691f3fa9602e6055e351a53be2e109f9a4e3"});
+        assert(genesis.hashMerkleRoot == uint256{"9dd1cd781fbbf2739b0e430e956e808c9e7751aa4c5eeb84fb675af0c2ad14fa"});
 
-        // Note that of those which support the service bits prefix, most only support a subset of
-        // possible options.
-        // This is fine at runtime as we'll fall back to using them as an addrfetch if they don't support the
-        // service bits we want, but we should get them updated to support all service bits wanted by any
-        // release ASAP to avoid it where possible.
-        vSeeds.emplace_back("dnsseed.blackcoin.nl"); // hosted by blackcoin.nl
-        vSeeds.emplace_back("dnsseed2.blackcoin.nl"); // hosted by blackcoin.nl
-        vSeeds.emplace_back("electrum1.blackcoin.nl"); // hosted by blackcoin.nl
-        vSeeds.emplace_back("electrum2.blackcoin.nl");  // hosted by blackcoin.nl
+        vSeeds.emplace_back("seed1.jumpcoin.net");
+        vSeeds.emplace_back("explorer.jumpcoin.net");
+        vSeeds.emplace_back("seed2.jumpcoin.net");
+        vSeeds.emplace_back("seed3.jumpcoin.net");
+        vSeeds.emplace_back("seed4.jumpcoin.net");
+        vSeeds.emplace_back("seed5.jumpcoin.net");
+        vSeeds.emplace_back("seed6.jumpcoin.net");
+        vSeeds.emplace_back("seed7.jumpcoin.net");
+        vSeeds.emplace_back("seed8.jumpcoin.net");
 
-        base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,25);
-        base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,85);
-        base58Prefixes[SECRET_KEY] =     std::vector<unsigned char>(1,153);
+        base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,43);
+        base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,44);
+        base58Prefixes[SECRET_KEY] =     std::vector<unsigned char>(1,171);
         base58Prefixes[EXT_PUBLIC_KEY] = {0x04, 0x88, 0xB2, 0x1E};
         base58Prefixes[EXT_SECRET_KEY] = {0x04, 0x88, 0xAD, 0xE4};
 
-        bech32_hrp = "blk";
+        bech32_hrp = "jump";
 
         vFixedSeeds = std::vector<uint8_t>(std::begin(chainparams_seed_main), std::end(chainparams_seed_main));
 
@@ -183,32 +178,26 @@ public:
 
         checkpointData = {
             {
-                {   5001, uint256{"2fac9021be0c311e7b6dc0933a72047c70f817e2eb1e01bede011193ad1b28bc"}}, // hardfork
-                {  10000, uint256{"0000000000827e4dc601f7310a91c45af8df0dfc1b6fa1dfa5b896cb00c8767c"}}, // last pow block
-                {  38425, uint256{"62bf2e9701226d2f88d9fa99d650bd81f3faf2e56f305b7d71ccd1e7aa9c3075"}}, // hardfork
-                { 254348, uint256{"9bf8d9bd757d3ef23d5906d70567e5f0da93f1e0376588c8d421a95e2421838b"}}, // minor network split
-                { 319002, uint256{"0011494d03b2cdf1ecfc8b0818f1e0ef7ee1d9e9b3d1279c10d35456bc3899ef"}}, // hardfork
-                { 872456, uint256{"e4fd321ced1de06213d2e246b150b4bfd8c4aa0989965dce88f2a58668c64860"}}, // hardfork
-                {4232630, uint256{"ae0c2a9bd13746e2887ca57bf1046b3c787a5ed1068fd1633a3575f08ee291fc"}}, // Devfund
-                {4908715, uint256{"6f8e37e21aa2fba3f8e2d6825cb825ca290e9367ed08b8c30943bc16efcba119"}}, // hardfork
-                {5805000, uint256{"d46da886008c871fa10f6a793b9c62df949a915cecf01e34b3d6467e59e37459"}}, // SegWit activated
-                {5930110, uint256{"544cc4c650dc758ce20626101533f0476f3f987add3aae0d68e791e01bad013f"}}, // OP_RETURN staking                
+                {      0, uint256{"00000fa4edca746cef5d3e903ca8691f3fa9602e6055e351a53be2e109f9a4e3"}}, // Start Premine
+                {    500, uint256{"b8cdca879671881ff5b30a873f6a5aec4fac38bd41d709a657a0f6dfa5089d09"}}, // End Premine and Start POS
+                { 250000, uint256{"6674d38e1250acb550106276a7d1339863430ddad0243e5d2c8d014e4139ee71"}},
+                { 500000, uint256{"bd79622af9a67978a62543763bf04071e75d5f7c66eedba85a2f4aea5fc1fff5"}},
+                { 750000, uint256{"877410f1f73f6a26746c895f47e21170a59741ed67689b6ad0ae3ac2c72e8145"}},
+                {1000000, uint256{"c0704a35abbec39f6b3f92dbab65ac19633638da19b2cbcc3dd2a07521547153"}},
+                {1250000, uint256{"ae04039a2bc32395c514ce08441df62a8764f85efa65a463c4fa52cc4e2df52a"}},
             }
         };
 
-        m_assumeutxo_data = {
-            // TODO to be specified in a future patch.
-        };
+        m_assumeutxo_data = {};
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 40500 312d3921b8527d96c1f8f7b241e17bde843f01dc5012c71ff97a60d9a51ba945
-            .nTime    = 1795267072,
-            .tx_count = 19762591,
-            .dTxRate  = 0.4089388552623847,
+            .nTime    = 1797348192,
+            .tx_count = 2500000,
+            .dTxRate  = 0.04,
         };
 
-        // A vector of p2sh addresses
-        vDevFundAddress = { "BKDvboD1CzZ5KycP1FRSXRoi7XXhHoQhS1" };
+        // Jumpcoin devfund p2sh/p2pkh address
+        vDevFundAddress = { "Jg5zbGhHwBSZhm83Hju1em4EwHQv28QnFc" };
     }
 };
 
@@ -267,10 +256,10 @@ public:
         nDefaultPort = 25714;
         m_assumed_blockchain_size = 5;
 
-        genesis = CreateGenesisBlock(1393221600, 216178, 0x1f00ffff, 1, 0);
+        genesis = CreateGenesisBlock(1696771811, 73218, 0x1f00ffff, 1, 0);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"0000724595fb3b9609d441cbfb9577615c292abf07d996d3edabc48de843642d"});
-        assert(genesis.hashMerkleRoot == uint256{"12630d16a97f24b287c8c2594dda5fb98c9e6c70fc61d44191931ea2aa08dc90"});
+        assert(consensus.hashGenesisBlock == uint256{"000054c3da7d354fe66c0c06631682051282f40f8ee0b0815c5e120766112f6a"});
+        assert(genesis.hashMerkleRoot == uint256{"9dd1cd781fbbf2739b0e430e956e808c9e7751aa4c5eeb84fb675af0c2ad14fa"});
 
         vFixedSeeds.clear();
         vSeeds.clear();
@@ -296,11 +285,7 @@ public:
 
         checkpointData = {
             {
-                {  90235, uint256{"567898e79184dc2f7dc3a661f794f28566e4b856d70180914f7371b1b3cc82d8"}}, // initial checkpoint
-                {1320664, uint256{"64fa6a5414c6797629d34ef150c46486a5e1d49d2bceb87d6da14a501f838afd"}}, // hardfork
-                {1415393, uint256{"5d5c42500cc6057533e249ba9eeb9b5e998aff30468c904bc267ec9bccbc8b39"}}, // start devfund
-                {2070000, uint256{"f8e2c3919353487f73cd957f29654dc00a3b0c99a9fbf38a3514cdead626f0ec"}}, // segwit activated
-                {2865000, uint256{"db325f728786683ce330b11ba7bc0a9627fb94ba5a460ec76a09b54720f17486"}}, // taproot activated
+                {0, uint256{"000054c3da7d354fe66c0c06631682051282f40f8ee0b0815c5e120766112f6a"}},
             }
         };
 
@@ -514,10 +499,10 @@ public:
 
         nDefaultPort = 45714;
 
-        genesis = CreateGenesisBlock(1393221600, 216178, 0x1f00ffff, 1, 0);
+        genesis = CreateGenesisBlock(1393221600, 25708, 0x1f00ffff, 1, 0);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"0000724595fb3b9609d441cbfb9577615c292abf07d996d3edabc48de843642d"});
-        assert(genesis.hashMerkleRoot == uint256{"12630d16a97f24b287c8c2594dda5fb98c9e6c70fc61d44191931ea2aa08dc90"});
+        assert(consensus.hashGenesisBlock == uint256{"0000a7b2da0e6a81cf52cc965bf570bfdbc7593d253fc8f150c57b8b4b85d594"});
+        assert(genesis.hashMerkleRoot == uint256{"ef78ffbb70fb6d35f10f212d98e8a9703c669887bd0a10c1b876a0bd08c90141"});
 
         vFixedSeeds.clear();
 
@@ -612,10 +597,10 @@ public:
             consensus.vDeployments[deployment_pos].min_activation_height = version_bits_params.min_activation_height;
         }
 
-        genesis = CreateGenesisBlock(1393221600, 216178, 0x1f00ffff, 1, 0);
+        genesis = CreateGenesisBlock(1393221600, 25708, 0x1f00ffff, 1, 0);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"0000724595fb3b9609d441cbfb9577615c292abf07d996d3edabc48de843642d"});
-        assert(genesis.hashMerkleRoot == uint256{"12630d16a97f24b287c8c2594dda5fb98c9e6c70fc61d44191931ea2aa08dc90"});
+        assert(consensus.hashGenesisBlock == uint256{"0000a7b2da0e6a81cf52cc965bf570bfdbc7593d253fc8f150c57b8b4b85d594"});
+        assert(genesis.hashMerkleRoot == uint256{"ef78ffbb70fb6d35f10f212d98e8a9703c669887bd0a10c1b876a0bd08c90141"});
 
         vFixedSeeds.clear(); //!< Regtest mode doesn't have any fixed seeds.
         vSeeds.clear();
@@ -626,7 +611,7 @@ public:
 
         checkpointData = {
             {
-                {0, uint256{"0000724595fb3b9609d441cbfb9577615c292abf07d996d3edabc48de843642d"}},
+                {0, uint256{"0000a7b2da0e6a81cf52cc965bf570bfdbc7593d253fc8f150c57b8b4b85d594"}},
             }
         };
 

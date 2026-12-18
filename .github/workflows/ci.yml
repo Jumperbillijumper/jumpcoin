@@ -1,0 +1,77 @@
+name: Jumpcoin Core CI
+
+on:
+  push:
+    branches:
+      - "upgrade/blackcoin-more-28"
+      - "master"
+      - "maintenance/**"
+  pull_request:
+    branches:
+      - "master"
+      - "upgrade/blackcoin-more-28"
+
+jobs:
+  build-and-test-daemon:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install daemon dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libtool autotools-dev automake pkg-config \
+            bsdmainutils python3 libevent-dev libboost-dev libsqlite3-dev
+
+      - name: Configure and build daemon
+        run: |
+          find . \( -name "*.sh" -o -name "config.guess" -o -name "config.sub" \) -exec chmod +x {} +
+          ./autogen.sh
+          ./configure --without-gui --without-bdb --with-sqlite=yes --disable-tests --disable-bench --disable-fuzz-binary --disable-man
+          make -j"$(nproc)"
+          ./src/jumpcoind --version
+          ./src/jumpcoin-cli --version
+          ./src/jumpcoin-tx --version
+          ./src/jumpcoin-wallet --version
+
+      - name: Regtest SQLite descriptor wallet test
+        run: |
+          rm -rf /tmp/ci-regtest
+          mkdir -p /tmp/ci-regtest
+          ./src/jumpcoind -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass -daemonwait -server=1 -listen=0 -printtoconsole=0
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass createwallet "test"
+          ADDR=$(./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass -rpcwallet=test getnewaddress)
+          echo "Generated Regtest address: $ADDR"
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass -rpcwallet=test generatetoaddress 5 "$ADDR"
+          COUNT=$(./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass getblockcount)
+          echo "Regtest blockcount: $COUNT"
+          test "$COUNT" -eq 5
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass -rpcwallet=test getwalletinfo
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass stop
+
+  build-qt-wallet:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install daemon and Qt5 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential libtool autotools-dev automake pkg-config \
+            bsdmainutils python3 libevent-dev libboost-dev libsqlite3-dev \
+            qtbase5-dev qttools5-dev qttools5-dev-tools \
+            libqrencode-dev libprotobuf-dev protobuf-compiler
+
+      - name: Configure and build Qt5 wallet
+        run: |
+          find . \( -name "*.sh" -o -name "config.guess" -o -name "config.sub" \) -exec chmod +x {} +
+          ./autogen.sh
+          ./configure --with-gui=qt5 --without-bdb --with-sqlite=yes --disable-tests --disable-bench --disable-fuzz-binary --disable-man
+          make -j"$(nproc)"
+          test -x src/jumpcoind
+          test -x src/qt/jumpcoin-qt
+          ls -lh src/jumpcoind src/jumpcoin-cli src/jumpcoin-tx src/jumpcoin-wallet src/jumpcoin-util src/qt/jumpcoin-qt

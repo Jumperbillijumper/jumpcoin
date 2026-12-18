@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Open Blackcoin URI</string>
+   <string>Open Jumpcoin URI</string>
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>
@@ -26,7 +26,7 @@
      <item>
       <widget class="QValidatedLineEdit" name="uriEdit">
        <property name="placeholderText">
-        <string>blackcoin:</string>
+        <string>jumpcoin:</string>
        </property>
       </widget>
      </item>
