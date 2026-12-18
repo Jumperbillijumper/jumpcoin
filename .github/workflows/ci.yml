@@ -7,13 +7,13 @@ on:
     branches: [master]
 
 jobs:
-  build-ubuntu-2204:
+  build-and-test-daemon:
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install dependencies
+      - name: Install daemon dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -34,3 +34,61 @@ jobs:
           ./autogen.sh
           ./configure --without-gui --with-incompatible-bdb --disable-tests
           make -j"$(nproc)"
+          ./src/jumpcoind --version
+          ./src/jumpcoin-cli --version
+
+      - name: Regtest functional smoke test
+        run: |
+          mkdir -p /tmp/ci-regtest
+          ./src/jumpcoind -regtest -datadir=/tmp/ci-regtest -daemon -rpcuser=ci -rpcpassword=cipass -listen=0
+          for i in $(seq 1 30); do
+            if ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass getblockchaininfo >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass getblockchaininfo
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass generate 5
+          COUNT=$(./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass getblockcount)
+          echo "Regtest block count: $COUNT"
+          test "$COUNT" -ge 5
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass getnewaddress
+          ./src/jumpcoin-cli -regtest -datadir=/tmp/ci-regtest -rpcuser=ci -rpcpassword=cipass stop
+
+  build-qt-wallet:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install daemon and Qt5 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            libtool \
+            autotools-dev \
+            automake \
+            pkg-config \
+            libssl-dev \
+            libevent-dev \
+            bsdmainutils \
+            libboost-all-dev \
+            libdb++-dev \
+            libqt5gui5 \
+            libqt5core5a \
+            libqt5dbus5 \
+            qttools5-dev \
+            qttools5-dev-tools \
+            libprotobuf-dev \
+            protobuf-compiler \
+            libqrencode-dev
+
+      - name: Configure and build Qt5 wallet
+        run: |
+          find . \( -name "*.sh" -o -name "build_detect_platform" \) -exec chmod +x {} +
+          ./autogen.sh
+          ./configure --with-gui=qt5 --with-incompatible-bdb --disable-tests
+          make -j"$(nproc)"
+          test -x src/qt/jumpcoin-qt
+          ls -lh src/qt/jumpcoin-qt

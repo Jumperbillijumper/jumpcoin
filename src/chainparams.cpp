@@ -100,7 +100,7 @@ public:
         consensus.nCoinbaseMaturity = 100;
 
         // The best chain should have at least this much work.
-        consensus.nMinimumChainWork = uint256S("0x0000000000000000000000000000000000000000000000000000000000100001");
+        consensus.nMinimumChainWork = uint256S("0x000000000000000000000000000000000000000000000019ef6ba06551c813ec"); // block 1250000
 
         /**
          * The message start string is designed to be unlikely to occur in normal data.
@@ -120,6 +120,7 @@ public:
         assert(genesis.hashMerkleRoot == uint256S("0x9dd1cd781fbbf2739b0e430e956e808c9e7751aa4c5eeb84fb675af0c2ad14fa"));
 
         vSeeds.push_back(CDNSSeedData("jumpcoin.net", "seed1.jumpcoin.net"));
+        vSeeds.push_back(CDNSSeedData("jumpcoin.net", "explorer.jumpcoin.net"));
         vSeeds.push_back(CDNSSeedData("jumpcoin.net", "seed2.jumpcoin.net"));
         vSeeds.push_back(CDNSSeedData("jumpcoin.net", "seed3.jumpcoin.net"));
         vSeeds.push_back(CDNSSeedData("jumpcoin.net", "seed4.jumpcoin.net"));
@@ -294,10 +295,10 @@ public:
         nDefaultPort = 35714;
         nPruneAfterHeight = 100000;
 
-        genesis = CreateGenesisBlock(1393221600, 216178, 0x1f00ffff, 1, 0);
+        genesis = CreateGenesisBlock(1393221600, 25708, 0x1f00ffff, 1, 0);
         consensus.hashGenesisBlock = genesis.GetHash();
-        //assert(consensus.hashGenesisBlock == uint256S("0x0000724595fb3b9609d441cbfb9577615c292abf07d996d3edabc48de843642d"));
-        //assert(genesis.hashMerkleRoot == uint256S("0x12630d16a97f24b287c8c2594dda5fb98c9e6c70fc61d44191931ea2aa08dc90"));
+        assert(consensus.hashGenesisBlock == uint256S("0x0000a7b2da0e6a81cf52cc965bf570bfdbc7593d253fc8f150c57b8b4b85d594"));
+        assert(genesis.hashMerkleRoot == uint256S("0xef78ffbb70fb6d35f10f212d98e8a9703c669887bd0a10c1b876a0bd08c90141"));
 
         vFixedSeeds.clear(); //!< Regtest mode doesn't have any fixed seeds.
         vSeeds.clear();      //!< Regtest mode doesn't have any DNS seeds.
