@@ -2477,7 +2477,8 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         if (nFees > MAX_MONEY - subsidy) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-accumulated-fee-outofrange");
         }
-        const CAmount blockReward = nFees + subsidy;
+        // Jumpcoin: enforce consensus TX fee burn once Protocol V3.2 activates
+        const CAmount blockReward = params.GetConsensus().IsProtocolV3_2(block.GetBlockTime()) ? subsidy : (nFees + subsidy);
         if (nActualStakeReward > blockReward) {
             LogPrintf("ERROR: ConnectBlock(): coinstake pays too much (actual=%d vs limit=%d)\n", nActualStakeReward, blockReward);
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cs-amount");

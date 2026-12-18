@@ -455,9 +455,9 @@ bool CreateCoinStake(CWallet& wallet, unsigned int nBits, int64_t nSearchInterva
         }
     }
 
-    // Calculate reward (Jumpcoin: burn TX fees when DevFund donation is active)
+    // Calculate reward (Jumpcoin: always burn TX fees in PoS coinstakes regardless of DevFund setting)
     bool isDevFundEnabled = (wallet.m_donation_percentage > 0 && !Params().GetDevFundAddress().empty()) ? true : false;
-    CAmount nReward = isDevFundEnabled ? GetProofOfStakeSubsidy() : (nFees + GetProofOfStakeSubsidy());
+    CAmount nReward = GetProofOfStakeSubsidy();
     if (nReward < 0)
         return false;
 
