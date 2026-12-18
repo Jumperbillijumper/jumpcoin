@@ -1,22 +1,74 @@
-# jumpcoin
-Community Cryptocurrency from Jumperbillijumper on YouTube
+# Jumpcoin Core
 
-Technical specifications
+[![Jumpcoin Core CI](https://github.com/Jumperbillijumper/jumpcoin/actions/workflows/ci.yml/badge.svg)](https://github.com/Jumperbillijumper/jumpcoin/actions/workflows/ci.yml)
 
-- Coin Name: Jumpcoin
+Community Cryptocurrency from Jumperbillijumper on YouTube.
 
-- Ticker: JUMP
+## Technical Specifications
 
-- Premine: 0%
+- **Coin Name:** Jumpcoin
+- **Ticker:** JUMP
+- **Premine:** 0%
+- **Max Coin Supply:** No max supply, with TX fee burn
+- **Block Reward:** 2 JUMP (0.4 JUMP Dev Donation)
+- **Block Time:** 60 seconds
+- **Algorithm / Consensus:** Scrypt; Pure PoS after PoW phase (block 500)
+- **RPC Port:** `31240`
+- **P2P Port:** `31242`
 
-- Max coin supply: No max supply but TX fee burn
+## Links
 
-- Block reward: 2 Jump - 0,4 Jump Dev Donation
+- **Block Explorer:** https://explorer.jumpcoin.net
+- **Security Policy:** [SECURITY.md](SECURITY.md)
 
-- Block time: 60 Seconds
+## Building on Ubuntu 22.04
 
-- Algo: Scrypt; Pure POS Coin now
+### 1. Install Dependencies (Daemon & CLI)
 
-- RPC Port: 31240
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential libtool autotools-dev automake pkg-config \
+  libssl-dev libevent-dev bsdmainutils libboost-all-dev libdb++-dev
+```
 
-- P2P Port: 31242
+For the Qt5 Desktop Wallet (`jumpcoin-qt`), also install:
+
+```bash
+sudo apt-get install -y \
+  libqt5gui5 libqt5core5a libqt5dbus5 qttools5-dev qttools5-dev-tools \
+  libprotobuf-dev protobuf-compiler libqrencode-dev
+```
+
+### 2. Compile
+
+Daemon & CLI only:
+
+```bash
+./autogen.sh
+./configure --without-gui --with-incompatible-bdb --disable-tests
+make -j"$(nproc)"
+```
+
+With Qt5 Desktop Wallet:
+
+```bash
+./autogen.sh
+./configure --with-gui=qt5 --with-incompatible-bdb --disable-tests
+make -j"$(nproc)"
+```
+
+## Example `jumpcoin.conf`
+
+Place in `~/.jumpcoin/jumpcoin.conf` (Linux) or `~/Library/Application Support/Jumpcoin/jumpcoin.conf` (macOS):
+
+```ini
+server=1
+daemon=1
+listen=1
+rpcuser=change_me
+rpcpassword=change_me_strong_password
+rpcport=31240
+addnode=seed1.jumpcoin.net
+addnode=explorer.jumpcoin.net
+```
