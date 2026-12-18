@@ -831,8 +831,8 @@
          <item>
           <widget class="QLabel" name="moneyFont_preview">
            <property name="text">
-            <string notr="true">111.11111111 BLK
-909.09090909 BLK</string>
+            <string notr="true">111.11111111 JUMP
+909.09090909 JUMP</string>
            </property>
           </widget>
          </item>

@@ -119,7 +119,7 @@ Intro::Intro(QWidget *parent, int64_t blockchain_size_gb) :
     ui->welcomeLabel->setText(ui->welcomeLabel->text().arg(PACKAGE_NAME));
     ui->storageLabel->setText(ui->storageLabel->text().arg(PACKAGE_NAME));
     ui->sizeWarningLabel->setText(
-        tr("%1 will download and store a copy of the Blackcoin block chain.").arg(PACKAGE_NAME) + " " +
+        tr("%1 will download and store a copy of the Jumpcoin block chain.").arg(PACKAGE_NAME) + " " +
         tr("At least %1 GB of data will be stored in this directory, and it will grow over time.").arg(m_required_space_gb) + " " +
         tr("The wallet will also be stored in this directory.")
     );

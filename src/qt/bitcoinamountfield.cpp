@@ -231,7 +231,7 @@ BitcoinAmountField::BitcoinAmountField(QWidget* parent)
     // unit = new QValueComboBox(this); // blackcoin: single-unit BLK, use label instead
     // unit->setModel(new BitcoinUnits(this));
     // layout->addWidget(unit);
-    unit = new QLabel(QString("BLK"), this);
+    unit = new QLabel(QString("JUMP"), this);
     layout->addWidget(unit);
     layout->addStretch(1);
     layout->setContentsMargins(0,0,0,0);

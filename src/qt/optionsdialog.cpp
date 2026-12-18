@@ -186,7 +186,7 @@ OptionsDialog::OptionsDialog(QWidget* parent, bool enableWallet)
     }
     // ui->unit->setModel(new BitcoinUnits(this)); // jumpcoin: single-unit BLK, show label instead
     ui->unit->hide();
-    QLabel *unitLabel = new QLabel(QString("BLK"), this);
+    QLabel *unitLabel = new QLabel(QString("JUMP"), this);
     ui->horizontalLayout_2_Display->addWidget(unitLabel);
 
     /* Widget-to-option mapper */
