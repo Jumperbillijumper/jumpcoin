@@ -146,10 +146,14 @@ public:
         checkpointData = (CCheckpointData) {
                     boost::assign::map_list_of
                     (  0, uint256S("0x00000fa4edca746cef5d3e903ca8691f3fa9602e6055e351a53be2e109f9a4e3")) // Start Premine
-                    (  500, uint256S("0xb8cdca879671881ff5b30a873f6a5aec4fac38bd41d709a657a0f6dfa5089d09")), // End Premine and Start POS 
-                    1705793460, // * UNIX timestamp of last checkpoint block
-                    511,    // * total number of transactions between genesis and last checkpoint
-                                //   (the tx=... number in the SetBestChain debug.log lines)
+                    (  500, uint256S("0xb8cdca879671881ff5b30a873f6a5aec4fac38bd41d709a657a0f6dfa5089d09")) // End Premine and Start POS
+                    (  250000, uint256S("0x6674d38e1250acb550106276a7d1339863430ddad0243e5d2c8d014e4139ee71"))
+                    (  500000, uint256S("0xbd79622af9a67978a62543763bf04071e75d5f7c66eedba85a2f4aea5fc1fff5"))
+                    (  750000, uint256S("0x877410f1f73f6a26746c895f47e21170a59741ed67689b6ad0ae3ac2c72e8145"))
+                    (  1000000, uint256S("0xc0704a35abbec39f6b3f92dbab65ac19633638da19b2cbcc3dd2a07521547153"))
+                    (  1250000, uint256S("0xae04039a2bc32395c514ce08441df62a8764f85efa65a463c4fa52cc4e2df52a")),
+                    1797348192, // * UNIX timestamp of last checkpoint block (block 1250000)
+                    2500000,    // * estimated total number of transactions between genesis and last checkpoint
                     3500.0      // * estimated number of transactions per day after checkpoint
         };
 
