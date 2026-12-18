@@ -72,11 +72,10 @@ static constexpr auto HEADERS_RESPONSE_TIME{2min};
 // blackcoin: 8 at 50% of max outbound of 16 peers
 static constexpr int32_t MAX_OUTBOUND_PEERS_TO_PROTECT_FROM_DISCONNECT = 8;
 /** Timeout for (unprotected) outbound peers to sync to our chainwork */
-// blackcoin: change to reflect 8 blocks at 64s block time (Bitcoin default is 2 blocks at 10min block time)
-static constexpr auto CHAIN_SYNC_TIMEOUT{512s};
+// Restore 20min (matching Bitcoin Core/Qtum/26.2 and p2p_outbound_eviction.py) so initial 6.13M-header PRESYNC isn't evicted mid-sync
+static constexpr auto CHAIN_SYNC_TIMEOUT{20min};
 /** How frequently to check for stale tips */
-// blackcoin: change to reflect 4 block at 64s block time (Bitcoin default is 1 block at 10min block time)
-static constexpr auto STALE_CHECK_INTERVAL{256s};
+static constexpr auto STALE_CHECK_INTERVAL{10min};
 /** How frequently to check for extra outbound peers and disconnect */
 static constexpr auto EXTRA_PEER_CHECK_INTERVAL{45s};
 /** Minimum time an outbound-peer-eviction candidate must be connected for, in order to evict */
@@ -137,10 +136,12 @@ static_assert(MAX_BLOCKTXN_DEPTH <= MIN_BLOCKS_TO_KEEP, "MAX_BLOCKTXN_DEPTH too 
  *  degree of disordering of blocks on disk (which make reindexing and pruning harder). We'll probably
  *  want to make this a per-peer adaptive value at some point. */
 static const unsigned int BLOCK_DOWNLOAD_WINDOW = 1024;
-/** Block download timeout base, expressed in multiples of the block interval (i.e. 10 min) */
-static constexpr double BLOCK_DOWNLOAD_TIMEOUT_BASE = 1;
-/** Additional block download timeout per parallel downloading peer (i.e. 5 min) */
-static constexpr double BLOCK_DOWNLOAD_TIMEOUT_PER_PEER = 0.5;
+/** Block download timeout base, expressed in multiples of the block interval (i.e. 256s at 64s block time) */
+// Blackcoin: scaled up for 64s block spacing (Bitcoin default is 1 * 600s = 10 min) so slow/Tor peers aren't prematurely dropped during IBD
+static constexpr double BLOCK_DOWNLOAD_TIMEOUT_BASE = 4;
+/** Additional block download timeout per parallel downloading peer (i.e. 128s at 64s block time) */
+// Blackcoin: scaled up for 64s block spacing (Bitcoin default is 0.5 * 600s = 5 min)
+static constexpr double BLOCK_DOWNLOAD_TIMEOUT_PER_PEER = 2;
 /** Maximum number of headers to announce when relaying blocks with headers message.*/
 static const unsigned int MAX_BLOCKS_TO_ANNOUNCE = 8;
 /** Minimum blocks required to signal NODE_NETWORK_LIMITED */
@@ -192,20 +193,11 @@ static constexpr double MAX_ADDR_RATE_PER_SECOND{0.1};
 static constexpr size_t MAX_ADDR_PROCESSING_TOKEN_BUCKET{MAX_ADDR_TO_SEND};
 /** The compactblocks version we support. See BIP 152. */
 static constexpr uint64_t CMPCTBLOCKS_VERSION{2};
+/** Number of BLOCK_HEADER_SYNC penalties before discouraging a peer (matches 26.x 1/100 scoring). */
+static constexpr int HEADER_SYNC_DISCOURAGEMENT_THRESHOLD{100};
 
 // Internal stuff
 namespace {
-
-// Bits 24-31 are reserved in Bitcoin for temporary experiments.
-// Used by -blockunknownservices to filter peers advertising unknown fork bits.
-static constexpr ServiceFlags FORBIDDEN_SERVICE_BITS = ServiceFlags(
-    (1ULL << 24) | (1ULL << 25) | (1ULL << 26) | (1ULL << 27) |
-    (1ULL << 28) | (1ULL << 29) | (1ULL << 30) | (1ULL << 31));
-
-static bool HasForbiddenServiceBits(ServiceFlags services)
-{
-    return (services & FORBIDDEN_SERVICE_BITS) != 0;
-}
 
 /** Blocks that are in flight, and that are in the queue to be downloaded. */
 struct QueuedBlock {
@@ -250,6 +242,8 @@ struct Peer {
 
     /** Protects misbehavior data members */
     Mutex m_misbehavior_mutex;
+    /** Accumulated low-severity header-sync penalty count for this peer. */
+    int m_header_sync_misbehavior GUARDED_BY(m_misbehavior_mutex){0};
     /** Whether this peer should be disconnected and marked as discouraged (unless it has NetPermissionFlags::NoBan permission). */
     bool m_should_discourage GUARDED_BY(m_misbehavior_mutex){false};
 
@@ -515,8 +509,8 @@ public:
         maxSize(0),
         maxAvg(0)
     {
-        maxSize = gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE);
-        maxAvg = gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG);
+        maxSize = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxsize", DEFAULT_HEADER_SPAM_FILTER_MAX_SIZE)));
+        maxAvg = static_cast<size_t>(std::max<int64_t>(0, gArgs.GetIntArg("-headerspamfiltermaxavg", DEFAULT_HEADER_SPAM_FILTER_MAX_AVG)));
     }
 
     bool addHeaders(const CBlockIndex *pindexFirst, const CBlockIndex *pindexLast)
@@ -549,9 +543,12 @@ public:
 
         // Compute the number of the received headers
         size_t nHeaders = 0;
-        for(auto point : points)
+        size_t maxCount = 0;
+        for (const auto& point : points)
         {
-            nHeaders += point.second;
+            const size_t count = static_cast<size_t>(point.second);
+            nHeaders += count;
+            maxCount = std::max(maxCount, count);
         }
 
         // Compute the average value per height
@@ -561,40 +558,46 @@ public:
         // The actual disconnect happens later via MaybeDiscourageAndDisconnect.
         bool banNode = (nAvgValue >= 1.5 * maxAvg && size >= maxAvg) ||
                        (nAvgValue >= maxAvg && nHeaders >= maxSize) ||
+                       (maxCount >= maxAvg * 2) ||
                        (nHeaders >= maxSize * 4.1);
         if(banNode)
         {
             points.clear();
             return state.Invalid(BlockValidationResult::BLOCK_HEADER_SPAM, "header-spam",
-                strprintf("peer %d discouraged/disconnected for header spam (avg=%.2f/%u, headers=%u, max=%u, size=%u)",
-                          peerId, nAvgValue, maxAvg, nHeaders, maxSize, size));
+                strprintf("peer %d discouraged/disconnected for header spam (avg=%.2f/%u, headers=%u/%u, maxCount=%u/%u, size=%u)",
+                          peerId, nAvgValue, maxAvg, nHeaders, maxSize, maxCount, maxAvg * 2, size));
         }
 
         return ret;
     }
 
+    void Touch(std::chrono::seconds now) { last_updated = now; }
+    std::chrono::seconds LastUpdated() const { return last_updated; }
+
 private:
     void addPoint(int height)
     {
-        // Erace the last element in the list
-        if(points.size() == maxSize)
-        {
+        // Increment existing height in place first so replaying the lowest
+        // retained height cannot evict and reset its counter when full.
+        auto mi = points.find(height);
+        if (mi != points.end()) {
+            ++mi->second;
+            return;
+        }
+
+        // Evict the lowest retained height before inserting a new distinct height.
+        if (points.size() >= maxSize && !points.empty()) {
             points.erase(points.begin());
         }
 
-        // Add the point to the list
-        int occurrence = 0;
-        auto mi = points.find(height);
-        if (mi != points.end())
-            occurrence = (*mi).second;
-        occurrence++;
-        points[height] = occurrence;
+        points.emplace(height, 1);
     }
 
 private:
     std::map<int,int> points;
     size_t maxSize;
     size_t maxAvg;
+    std::chrono::seconds last_updated{0s};
 };
 
 class PeerManagerImpl final : public PeerManager
@@ -608,7 +611,7 @@ public:
     void ActiveTipChange(const CBlockIndex& new_tip, bool) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
     void BlockConnected(ChainstateRole role, const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexConnected) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex, !m_most_recent_block_mutex);
     void BlockDisconnected(const std::shared_ptr<const CBlock> &block, const CBlockIndex* pindex) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_tx_download_mutex);
     void UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockIndex *pindexFork, bool fInitialDownload) override
@@ -669,6 +672,10 @@ private:
     /** Mark a peer as misbehaving, which will cause it to be disconnected and its
      *  address discouraged. */
     void Misbehaving(Peer& peer, const std::string& message);
+
+    /** Increment the low-severity header-sync penalty for a peer, discouraging it at
+     *  the 26.2-compatible threshold. */
+    void MisbehavingForHeaderSync(Peer& peer, const std::string& message);
 
     /**
      * Potentially mark a node discouraged based on the contents of a BlockValidationState object
@@ -1408,12 +1415,50 @@ static bool CanServeWitnesses(const Peer& peer)
     return peer.m_their_services & NODE_WITNESS;
 }
 
+/** Maximum number of distinct peer addresses tracked by HeaderSpamFilter. */
+static constexpr size_t MAX_SERVICE_HEADERS_ENTRIES = 1024;
+/** Idle duration after which a HeaderSpamFilter entry may be pruned when full. */
+static constexpr std::chrono::seconds SERVICE_HEADERS_TTL = 1h;
+
 // blackcoin: port of Header spam protection by Qtum
 CNodeHeaders& PeerManagerImpl::ServiceHeaders(const CService& address) EXCLUSIVE_LOCKS_REQUIRED(cs_main) {
-    unsigned short port =
-            gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) ? 0 : address.GetPort();
+    // Never ignore port for local addresses (e.g. inbound Tor/onion peers arriving
+    // via 127.0.0.1:<ephemeral>) so distinct peers do not collapse into one bucket.
+    const bool ignore_port = gArgs.GetBoolArg("-headerspamfilterignoreport", DEFAULT_HEADER_SPAM_FILTER_IGNORE_PORT) && !address.IsLocal();
+    unsigned short port = ignore_port ? 0 : address.GetPort();
     CService addr(address, port);
-    return m_service_headers[addr];
+    const auto now = GetTime<std::chrono::seconds>();
+
+    auto it = m_service_headers.find(addr);
+    if (it != m_service_headers.end()) {
+        it->second.Touch(now);
+        return it->second;
+    }
+
+    // Bound memory growth without clearing counters on normal disconnect
+    // (which would let a peer reset spam counts by reconnecting): prune
+    // entries idle beyond SERVICE_HEADERS_TTL, and evict the oldest entry
+    // if still at capacity.
+    if (m_service_headers.size() >= MAX_SERVICE_HEADERS_ENTRIES) {
+        auto oldest = m_service_headers.end();
+        for (auto iter = m_service_headers.begin(); iter != m_service_headers.end(); ) {
+            if (now - iter->second.LastUpdated() > SERVICE_HEADERS_TTL) {
+                iter = m_service_headers.erase(iter);
+            } else {
+                if (oldest == m_service_headers.end() || iter->second.LastUpdated() < oldest->second.LastUpdated()) {
+                    oldest = iter;
+                }
+                ++iter;
+            }
+        }
+        if (m_service_headers.size() >= MAX_SERVICE_HEADERS_ENTRIES && oldest != m_service_headers.end()) {
+            m_service_headers.erase(oldest);
+        }
+    }
+
+    auto& entry = m_service_headers[addr];
+    entry.Touch(now);
+    return entry;
 }
 
 // blackcoin: port of Header spam protection by Qtum
@@ -1852,40 +1897,48 @@ bool PeerManagerImpl::ProcessNetBlockHeaders(CNode& pfrom, const std::vector<CBl
 bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock, bool force_processing, bool min_pow_checked, bool* new_block, CNode& pfrom)
 {
     PeerRef peer = GetPeerRef(pfrom.GetId());
+    bool header_known{false};
+    bool via_compact_block{false};
     {
         LOCK(cs_main);
 
-        // Check that the coinstake transaction exists when the header claims PoS
-        if ((pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) && !pblock->IsProofOfStake()) {
-            if (peer) Misbehaving(*peer, "Coinstake transaction does not exist");
-            LogError("%s: coinstake transaction does not exist\n", __func__);
+        const uint256 hash = pblock->GetHash();
+        header_known = (m_chainman.m_blockman.LookupBlockIndex(hash) != nullptr);
+        if (auto it = mapBlockSource.find(hash); it != mapBlockSource.end()) {
+            via_compact_block = !it->second.second;
+        }
+
+        // Check that header nFlags matches the block's PoS/PoW transaction structure
+        const bool header_claims_pos = (pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) != 0;
+        if (header_claims_pos != pblock->IsProofOfStake()) {
+            if (peer && !via_compact_block) Misbehaving(*peer, "Block nFlags mismatch with PoS/PoW transaction structure");
+            LogError("%s: block nFlags PoS marker mismatch\n", __func__);
             return false;
         }
     }
 
-    // Process the header before processing the block
-    const CBlockIndex *pindex = nullptr;
-    BlockValidationState state;
-    if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
-        if (state.IsInvalid()) {
-            MaybePunishNodeForBlock(pfrom.GetId(), state, false, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
-            LogError("%s: invalid header received, hash=%s, state=%s\n", __func__, pblock->GetHash().ToString(), state.ToString());
-            return false;
+    // Process the header before processing the block (only if not already indexed via HEADERS/CMPCTBLOCK)
+    if (!header_known) {
+        const CBlockIndex *pindex = nullptr;
+        BlockValidationState state;
+        if (!ProcessNetBlockHeaders(pfrom, {*pblock}, min_pow_checked, state, &pindex)) {
+            if (state.IsInvalid()) {
+                MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, strprintf("Peer %d sent us invalid header\n", pfrom.GetId()));
+                LogError("%s: invalid header received, hash=%s, state=%s\n", __func__, pblock->GetHash().ToString(), state.ToString());
+                return false;
+            }
         }
     }
 
     {
         LOCK(cs_main);
 
-        // Check for the checkpoint
+        // Extra checks to prevent "fill up memory by spamming with bogus blocks"
         CBlockIndex* tip = m_chainman.ActiveChain().Tip();
-        if (tip && pblock->hashPrevBlock != tip->GetBlockHash())
-        {
-            // Extra checks to prevent "fill up memory by spamming with bogus blocks"
+        if (tip && pblock->hashPrevBlock != tip->GetBlockHash()) {
             const CBlockIndex* pcheckpoint = m_chainman.m_blockman.AutoSelectSyncCheckpoint(tip);
-            int64_t deltaTime = pblock->GetBlockTime() - pcheckpoint->nTime;
-            if (deltaTime < 0) {
-                if (peer) Misbehaving(*peer, "Block with timestamp before last checkpoint");
+            if (pcheckpoint && pblock->GetBlockTime() - pcheckpoint->nTime < 0) {
+                if (peer) MisbehavingForHeaderSync(*peer, "Block with timestamp before last checkpoint");
                 LogError("%s: block with timestamp before last checkpoint\n", __func__);
                 return false;
             }
@@ -1893,7 +1946,7 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
 
         // Check if block signature is canonical
         if (!CheckCanonicalBlockSignature(pblock)) {
-            if (peer) Misbehaving(*peer, "Bad block signature encoding");
+            if (peer && !via_compact_block) Misbehaving(*peer, "Bad block signature encoding");
             LogError("%s: bad block signature encoding\n", __func__);
             return false;
         }
@@ -2174,6 +2227,24 @@ void PeerManagerImpl::Misbehaving(Peer& peer, const std::string& message)
     LogPrint(BCLog::NET, "Misbehaving: peer=%d%s\n", peer.m_id, message_prefixed);
 }
 
+void PeerManagerImpl::MisbehavingForHeaderSync(Peer& peer, const std::string& message)
+{
+    LOCK(peer.m_misbehavior_mutex);
+    const int score_before{peer.m_header_sync_misbehavior};
+    ++peer.m_header_sync_misbehavior;
+    const int score_now{peer.m_header_sync_misbehavior};
+
+    const std::string message_prefixed = message.empty() ? "" : (": " + message);
+    std::string warning;
+    if (score_now >= HEADER_SYNC_DISCOURAGEMENT_THRESHOLD && score_before < HEADER_SYNC_DISCOURAGEMENT_THRESHOLD) {
+        warning = " DISCOURAGE THRESHOLD EXCEEDED";
+        peer.m_should_discourage = true;
+    }
+
+    LogPrint(BCLog::NET, "Misbehaving: peer=%d (%d -> %d)%s%s\n",
+             peer.m_id, score_before, score_now, warning, message_prefixed);
+}
+
 void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidationState& state,
                                               bool via_compact_block, const std::string& message)
 {
@@ -2220,10 +2291,12 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
     case BlockValidationResult::BLOCK_MISSING_PREV:
         if (peer) Misbehaving(*peer, message);
         return;
+    case BlockValidationResult::BLOCK_HEADER_SYNC:
+        if (peer) MisbehavingForHeaderSync(*peer, message);
+        return;
     case BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE:
     case BlockValidationResult::BLOCK_TIME_FUTURE:
     case BlockValidationResult::BLOCK_HEADER_REJECT:
-    case BlockValidationResult::BLOCK_HEADER_SYNC:
         break;
     }
     if (message != "") {
@@ -2392,16 +2465,37 @@ void PeerManagerImpl::BlockConnected(
     if (role == ChainstateRole::BACKGROUND) {
         return;
     }
-    LOCK(m_tx_download_mutex);
-    m_orphanage.EraseForBlock(*pblock);
+    {
+        LOCK(m_tx_download_mutex);
+        m_orphanage.EraseForBlock(*pblock);
 
-    for (const auto& ptx : pblock->vtx) {
-        RecentConfirmedTransactionsFilter().insert(ptx->GetHash().ToUint256());
-        if (ptx->HasWitness()) {
-            RecentConfirmedTransactionsFilter().insert(ptx->GetWitnessHash().ToUint256());
+        for (const auto& ptx : pblock->vtx) {
+            RecentConfirmedTransactionsFilter().insert(ptx->GetHash().ToUint256());
+            if (ptx->HasWitness()) {
+                RecentConfirmedTransactionsFilter().insert(ptx->GetWitnessHash().ToUint256());
+            }
+            m_txrequest.ForgetTxHash(ptx->GetHash());
+            m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
         }
-        m_txrequest.ForgetTxHash(ptx->GetHash());
-        m_txrequest.ForgetTxHash(ptx->GetWitnessHash());
+    }
+
+    // Blackcoin: populate recent-block caches for validated PoS blocks here rather
+    // than in NewPoWValidBlock() (which is PoW-only because PoS kernels are verified
+    // in ConnectBlock()). Runs before UpdatedBlockTip() wakes SendMessages().
+    if (pblock->IsProofOfStake() && !m_chainman.IsInitialBlockDownload()) {
+        auto pcmpctblock = std::make_shared<const CBlockHeaderAndShortTxIDs>(*pblock, FastRandomContext().rand64());
+        auto most_recent_block_txs = std::make_unique<std::map<uint256, CTransactionRef>>();
+        for (const auto& tx : pblock->vtx) {
+            most_recent_block_txs->emplace(tx->GetHash(), tx);
+            most_recent_block_txs->emplace(tx->GetWitnessHash(), tx);
+        }
+        const uint256 hashBlock{pblock->GetHash()};
+
+        LOCK(m_most_recent_block_mutex);
+        m_most_recent_block_hash = hashBlock;
+        m_most_recent_block = pblock;
+        m_most_recent_compact_block = std::move(pcmpctblock);
+        m_most_recent_block_txs = std::move(most_recent_block_txs);
     }
 }
 
@@ -3333,6 +3427,44 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     // REDOWNLOAD) can be validated without further anti-DoS checks.
     bool already_validated_work = false;
 
+    // If another peer has already synced m_best_header past our anti-DoS
+    // work threshold and this batch is already on our best header chain,
+    // abort the stale HeadersSyncState and fast-forward straight to tip
+    // instead of re-downloading millions of already-known headers.
+    if (WITH_LOCK(peer.m_headers_sync_mutex, return peer.m_headers_sync != nullptr)) {
+        const arith_uint256 min_work = GetAntiDoSWorkThreshold();
+        std::optional<CBlockLocator> fast_forward_locator;
+        int known_height{0};
+        int target_height{0};
+        {
+            LOCK(cs_main);
+            if (m_chainman.m_best_header != nullptr && m_chainman.m_best_header->nChainWork >= min_work) {
+                const CBlockIndex* last_known = m_chainman.m_blockman.LookupBlockIndex(headers.back().GetHash());
+                if (last_known != nullptr && last_known != m_chainman.m_best_header && IsAncestorOfBestHeaderOrTip(last_known)) {
+                    UpdateBlockAvailability(pfrom.GetId(), last_known->GetBlockHash());
+                    const CBlockIndex* pindexStart = m_chainman.m_best_header->pprev ? m_chainman.m_best_header->pprev : m_chainman.m_best_header;
+                    fast_forward_locator = GetLocator(pindexStart);
+                    known_height = last_known->nHeight;
+                    target_height = pindexStart->nHeight;
+                }
+            }
+        }
+        if (fast_forward_locator) {
+            {
+                LOCK(peer.m_headers_sync_mutex);
+                peer.m_headers_sync.reset(nullptr);
+                LOCK(m_headers_presync_mutex);
+                m_headers_presync_stats.erase(pfrom.GetId());
+            }
+            peer.m_last_getheaders_timestamp = {};
+            if (MaybeSendGetHeaders(pfrom, *fast_forward_locator, peer)) {
+                LogPrint(BCLog::NET, "Initial headers sync superseded for peer=%d (height=%d); requesting headers from %d\n",
+                        pfrom.GetId(), known_height, target_height);
+            }
+            return;
+        }
+    }
+
     // If we're in the middle of headers sync, let it do its magic.
     bool have_headers_sync = false;
     {
@@ -3980,15 +4112,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (nTime < 0) {
             nTime = 0;
         }
-
-        // Must check before SetServices below to avoid recording forbidden service bits in addrman.
-        if (m_opts.block_unknown_services && !pfrom.HasPermission(NetPermissionFlags::NoBan) && HasForbiddenServiceBits(nServices))
-        {
-            LogPrint(BCLog::NET, "peer=%d advertised forbidden service bits (%08x); disconnecting\n", pfrom.GetId(), nServices);
-            pfrom.fDisconnect = true;
-            return;
-        }
-
         vRecv.ignore(8); // Ignore the addrMe service bits sent by the peer
         vRecv >> CNetAddr::V1(addrMe);
         if (!pfrom.IsInboundConn())
@@ -3997,6 +4120,14 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // unvalidated services received via gossip relay in ADDR/ADDRV2
             // messages are only ever added but cannot replace existing ones.
             m_addrman.SetServices(pfrom.addr, nServices);
+        }
+        // blackcoin: -blockunknownservices
+        if (m_opts.block_unknown_services && !pfrom.HasPermission(NetPermissionFlags::NoBan) && !pfrom.IsManualConn() && HasForbiddenServiceBits(nServices))
+        {
+            LogPrint(BCLog::NET, "peer=%d advertised forbidden service bits (%016x); discouraging and disconnecting\n", pfrom.GetId(), static_cast<uint64_t>(nServices));
+            if (m_banman) m_banman->Discourage(pfrom.addr);
+            pfrom.fDisconnect = true;
+            return;
         }
         if (pfrom.ExpectServicesFromConn() && !HasAllDesirableServiceFlags(nServices))
         {
@@ -4404,6 +4535,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         const bool rate_limited = !pfrom.HasPermission(NetPermissionFlags::Addr);
         uint64_t num_proc = 0;
         uint64_t num_rate_limit = 0;
+        uint64_t num_forbidden_services = 0; // blackcoin: -blockunknownservices
         std::shuffle(vAddr.begin(), vAddr.end(), m_rng);
         for (CAddress& addr : vAddr)
         {
@@ -4419,8 +4551,9 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             } else {
                 peer->m_addr_token_bucket -= 1.0;
             }
+            // blackcoin: -blockunknownservices
             if (m_opts.block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
-                LogPrint(BCLog::NET, "ignoring address %s from peer=%d: contains forbidden service bits (%08x)\n", addr.ToStringAddrPort(), pfrom.GetId(), addr.nServices);
+                ++num_forbidden_services;
                 continue;
             }
 
@@ -4451,8 +4584,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
         peer->m_addr_processed += num_proc;
         peer->m_addr_rate_limited += num_rate_limit;
-        LogPrint(BCLog::NET, "Received addr: %u addresses (%u processed, %u rate-limited) from peer=%d\n",
-                 vAddr.size(), num_proc, num_rate_limit, pfrom.GetId());
+        LogPrint(BCLog::NET, "Received addr: %u addresses (%u processed, %u rate-limited, %u forbidden-services) from peer=%d\n",
+                 vAddr.size(), num_proc, num_rate_limit, num_forbidden_services, pfrom.GetId());
 
         m_addrman.Add(vAddrOk, pfrom.addr, 2h);
         if (vAddr.size() < 1000) peer->m_getaddr_sent = false;
@@ -4538,7 +4671,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             // our initial peer is unresponsive (but less bandwidth than we'd
             // use if we turned on sync with all peers).
             CNodeState& state{*Assert(State(pfrom.GetId()))};
-            if (state.fSyncStarted || (!peer->m_inv_triggered_getheaders_before_sync && *best_block != m_last_block_inv_triggering_headers_sync)) {
+            if (state.fSyncStarted || ((state.fPreferredDownload || m_num_preferred_download_peers == 0) && !peer->m_inv_triggered_getheaders_before_sync && *best_block != m_last_block_inv_triggering_headers_sync)) {
                 if (MaybeSendGetHeaders(pfrom, GetLocator(m_chainman.m_best_header), *peer)) {
                     LogPrint(BCLog::NET, "getheaders (%d) %s to peer=%d\n",
                             m_chainman.m_best_header->nHeight, best_block->ToString(),
@@ -5359,12 +5492,17 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
         peer->m_addrs_to_send.clear();
         std::vector<CAddress> vAddr;
+        // blackcoin: pass block_unknown_services into GetAddresses() to filter before 23% quota
         if (pfrom.HasPermission(NetPermissionFlags::Addr)) {
-            vAddr = m_connman.GetAddresses(MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, /*network=*/std::nullopt);
+            vAddr = m_connman.GetAddresses(MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, /*network=*/std::nullopt, /*filtered=*/true, m_opts.block_unknown_services);
         } else {
-            vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND);
+            vAddr = m_connman.GetAddresses(pfrom, MAX_ADDR_TO_SEND, MAX_PCT_ADDR_TO_SEND, m_opts.block_unknown_services);
         }
         for (const CAddress &addr : vAddr) {
+            // blackcoin: defense-in-depth for -blockunknownservices
+            if (m_opts.block_unknown_services && HasForbiddenServiceBits(addr.nServices)) {
+                continue;
+            }
             PushAddress(*peer, addr);
         }
         return;
@@ -5624,6 +5762,7 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode& pnode, Peer& peer)
         LogPrint(BCLog::NET, "Warning: disconnecting but not discouraging %s peer %d!\n",
                  pnode.m_inbound_onion ? "inbound onion" : "local", peer.m_id);
         pnode.fDisconnect = true;
+        WITH_LOCK(cs_main, m_service_headers.erase(pnode.addr));
         return true;
     }
 
@@ -6051,23 +6190,19 @@ void PeerManagerImpl::MaybeSendFeefilter(CNode& pto, Peer& peer, std::chrono::mi
     // transactions to us, regardless of feefilter state.
     if (pto.IsBlockOnlyConn()) return;
 
-    CAmount currentFilter = CFeeRate(TX_FEE_PER_KB).GetFeePerK();
+    // Blackcoin: feefilter can never be lower than TX_FEE_PER_KB
+    CAmount currentFilter = std::max<CAmount>(m_mempool.m_opts.min_relay_feerate.GetFeePerK(), TX_FEE_PER_KB);
 
     if (m_chainman.IsInitialBlockDownload()) {
         // Received tx-inv messages are discarded when the active
         // chainstate is in IBD, so tell the peer to not send them.
         currentFilter = MAX_MONEY;
-    } else {
-        static const CAmount MAX_FILTER{m_fee_filter_rounder.round(MAX_MONEY)};
-        if (peer.m_fee_filter_sent == MAX_FILTER) {
-            // Send the current filter if we sent MAX_FILTER previously
-            // and made it out of IBD.
-            peer.m_next_send_feefilter = 0us;
-        }
+    } else if (peer.m_fee_filter_sent == MAX_MONEY) {
+        // Send the normal fixed filter immediately after exiting IBD.
+        peer.m_next_send_feefilter = 0us;
     }
     if (current_time > peer.m_next_send_feefilter) {
-        // Blackcoin: fixed fee = min relay fee, no dynamic estimation needed
-        CAmount filterToSend = m_mempool.m_opts.min_relay_feerate.GetFeePerK();
+        CAmount filterToSend = currentFilter;
         if (filterToSend != peer.m_fee_filter_sent) {
             MakeAndPushMessage(pto, NetMsgType::FEEFILTER, filterToSend);
             peer.m_fee_filter_sent = filterToSend;
@@ -6510,7 +6645,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             }
             return true;
         }
-        // In case there is a block that has been in flight from this peer for block_interval * (1 + 0.5 * N)
+        // In case there is a block that has been in flight from this peer for block_interval * (BASE + PER_PEER * N)
         // (with N the number of peers from which we're downloading validated blocks), disconnect due to timeout.
         // We compensate for other peers to prevent killing off peers due to our own downstream link
         // being saturated. We only count validated in-flight blocks so peers can't advertise non-existing block hashes

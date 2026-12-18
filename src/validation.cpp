@@ -38,7 +38,6 @@
 #include <node/utxo_snapshot.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
-#include <policy/truc_policy.h>
 #include <pos.h>
 #include <pow.h>
 #include <primitives/block.h>
@@ -142,13 +141,18 @@ bool CheckInputScripts(const CTransaction& tx, TxValidationState& state,
                        std::vector<CScriptCheck>* pvChecks = nullptr)
                        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-int64_t FutureDrift(Chainstate& active_chainstate, int64_t nTime)
+static int64_t FutureDrift(const CChain& chain, int64_t nTime)
 {
     // loose policy for FutureDrift in regtest mode
-    if (Params().GetConsensus().fPowNoRetargeting && active_chainstate.m_chain.Height() <= Params().GetConsensus().nLastPOWBlock) {
+    if (Params().GetConsensus().fPowNoRetargeting && chain.Height() <= Params().GetConsensus().nLastPOWBlock) {
         return nTime + 24 * 60 * 60;
     }
     return Params().GetConsensus().IsProtocolV2(nTime) ? nTime + 15 : nTime + 10 * 60;
+}
+
+int64_t FutureDrift(Chainstate& active_chainstate, int64_t nTime)
+{
+    return FutureDrift(active_chainstate.m_chain, nTime);
 }
 
 bool CheckFinalTxAtTip(const CBlockIndex& active_chain_tip, const CTransaction& tx)
@@ -505,7 +509,7 @@ public:
                             /* m_coins_to_uncache */ coins_to_uncache,
                             /* m_test_accept */ test_accept,
                             /* m_allow_replacement */ false,
-                            /* m_allow_sibling_eviction */ true,
+                            /* m_allow_sibling_eviction */ false,
                             /* m_package_submission */ false,
                             /* m_package_feerates */ false,
                             /* m_client_maxfeerate */ {}, // checked by caller
@@ -555,7 +559,7 @@ public:
                             /* m_coins_to_uncache */ package_args.m_coins_to_uncache,
                             /* m_test_accept */ package_args.m_test_accept,
                             /* m_allow_replacement */ false,
-                            /* m_allow_sibling_eviction */ true,
+                            /* m_allow_sibling_eviction */ false,
                             /* m_package_submission */ true, // do not LimitMempoolSize in Finalize()
                             /* m_package_feerates */ false, // only 1 transaction
                             /* m_client_maxfeerate */ package_args.m_client_maxfeerate,
@@ -637,13 +641,7 @@ private:
     // of checking a given transaction.
     struct Workspace {
         explicit Workspace(const CTransactionRef& ptx) : m_ptx(ptx), m_hash(ptx->GetHash()) {}
-        // Blackcoin: no RBF
-        /** Txids of mempool transactions that this transaction directly conflicts with or may
-         * replace via sibling eviction. */
-        // std::set<Txid> m_conflicts;
-        /** Iterators to mempool entries that this transaction directly conflicts with or may
-         * replace via sibling eviction. */
-        // CTxMemPool::setEntries m_iters_conflicting;
+        // Blackcoin: RBF/TRUC disabled (m_conflicts / m_iters_conflicting omitted).
         /** All mempool ancestors of this transaction. */
         CTxMemPool::setEntries m_ancestors;
         /** Mempool entry constructed for this transaction. Constructed in PreChecks() but not
@@ -681,11 +679,7 @@ private:
     // only tests that are fast should be done here (to avoid CPU DoS).
     bool PreChecks(ATMPArgs& args, Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
 
-    /*
-    // Blackcoin: no RBF
-    // Run checks for mempool replace-by-fee, only used in AcceptSingleTransaction.
-    bool ReplacementChecks(Workspace& ws) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_pool.cs);
-    */
+    // Blackcoin: RBF disabled (ReplacementChecks omitted).
 
     // Enforce package mempool ancestor/descendant limits (distinct from individual
     // ancestor/descendant limits done in PreChecks) and run Package RBF checks.
@@ -917,7 +911,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     // Blackcoin: Minimum fee check
-    if (Params().GetConsensus().IsProtocolV3_1(nTimeTx) && ws.m_base_fees < GetMinFee(tx, nTimeTx))
+    const int64_t nFeeRuleTime = Params().GetConsensus().IsProtocolV3_2(nMempoolBlockTime) ? nMempoolBlockTime : nTimeTx;
+    if (Params().GetConsensus().IsProtocolV3_1(nFeeRuleTime) && ws.m_base_fees < GetMinFee(tx, nFeeRuleTime))
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-fee-not-enough");
 
     if (m_pool.m_opts.require_standard && !AreInputsStandard(tx, m_view)) {
@@ -962,8 +957,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // while a tx could be package CPFP'd when entering the mempool, we do not have a DoS-resistant
     // method of ensuring the tx remains bumped. For example, the fee-bumping child could disappear
     // due to a replacement.
-    // The only exception is TRUC transactions.
-    if (!bypass_limits && ws.m_ptx->version != TRUC_VERSION && ws.m_modified_fees < m_pool.m_opts.min_relay_feerate.GetFee(ws.m_vsize)) {
+    if (!bypass_limits && ws.m_modified_fees < m_pool.m_opts.min_relay_feerate.GetFee(ws.m_vsize)) {
         // Even though this is a fee-related failure, this result is TX_MEMPOOL_POLICY, not
         // TX_RECONSIDERABLE, because it cannot be bypassed using package validation.
         return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "min relay fee not met",
@@ -974,51 +968,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // feerate later.
     if (!bypass_limits && !args.m_package_feerates && !CheckFeeRate(ws.m_vsize, ws.m_modified_fees, state)) return false;
 
-    /*
-    // Blackcoin: no RBF
-    ws.m_iters_conflicting = m_pool.GetIterSet(ws.m_conflicts);
-
-    // Note that these modifications are only applicable to single transaction scenarios;
-    // carve-outs are disabled for multi-transaction evaluations.
-    CTxMemPool::Limits maybe_rbf_limits = m_pool.m_opts.limits;
-
-    // Calculate in-mempool ancestors, up to a limit.
-    if (ws.m_conflicts.size() == 1 && args.m_allow_carveouts) {
-        // In general, when we receive an RBF transaction with mempool conflicts, we want to know whether we
-        // would meet the chain limits after the conflicts have been removed. However, there isn't a practical
-        // way to do this short of calculating the ancestor and descendant sets with an overlay cache of
-        // changed mempool entries. Due to both implementation and runtime complexity concerns, this isn't
-        // very realistic, thus we only ensure a limited set of transactions are RBF'able despite mempool
-        // conflicts here. Importantly, we need to ensure that some transactions which were accepted using
-        // the below carve-out are able to be RBF'ed, without impacting the security the carve-out provides
-        // for off-chain contract systems (see link in the comment below).
-        //
-        // Specifically, the subset of RBF transactions which we allow despite chain limits are those which
-        // conflict directly with exactly one other transaction (but may evict children of said transaction),
-        // and which are not adding any new mempool dependencies. Note that the "no new mempool dependencies"
-        // check is accomplished later, so we don't bother doing anything about it here, but if our
-        // policy changes, we may need to move that check to here instead of removing it wholesale.
-        //
-        // Such transactions are clearly not merging any existing packages, so we are only concerned with
-        // ensuring that (a) no package is growing past the package size (not count) limits and (b) we are
-        // not allowing something to effectively use the (below) carve-out spot when it shouldn't be allowed
-        // to.
-        //
-        // To check these we first check if we meet the RBF criteria, above, and increment the descendant
-        // limits by the direct conflict and its descendants (as these are recalculated in
-        // CalculateMempoolAncestors by assuming the new transaction being added is a new descendant, with no
-        // removals, of each parent's existing dependent set). The ancestor count limits are unmodified (as
-        // the ancestor limits should be the same for both our new transaction and any conflicts).
-        // We don't bother incrementing m_limit_descendants by the full removal count as that limit never comes
-        // into force here (as we're only adding a single transaction).
-        assert(ws.m_iters_conflicting.size() == 1);
-        CTxMemPool::txiter conflict = *ws.m_iters_conflicting.begin();
-
-        maybe_rbf_limits.descendant_count += 1;
-        maybe_rbf_limits.descendant_size_vbytes += conflict->GetSizeWithDescendants();
-    }
-    */
-
+    // Blackcoin: RBF disabled; use unmodified mempool limits.
     CTxMemPool::Limits maybe_rbf_limits = m_pool.m_opts.limits;
 
     if (auto ancestors{m_pool.CalculateMemPoolAncestors(*entry, maybe_rbf_limits)}) {
@@ -1050,7 +1000,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
             .descendant_count = maybe_rbf_limits.descendant_count + 1,
             .descendant_size_vbytes = maybe_rbf_limits.descendant_size_vbytes + EXTRA_DESCENDANT_TX_SIZE_LIMIT,
         };
-        if (ws.m_vsize > EXTRA_DESCENDANT_TX_SIZE_LIMIT || ws.m_ptx->version == TRUC_VERSION) {
+        if (ws.m_vsize > EXTRA_DESCENDANT_TX_SIZE_LIMIT) {
             return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "too-long-mempool-chain", error_message);
         }
         if (auto ancestors_retry{m_pool.CalculateMemPoolAncestors(*entry, cpfp_carve_out_limits)}) {
@@ -1060,108 +1010,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         }
     }
 
-    /*
-    // Blackcoin: no RBF
-    // Even though just checking direct mempool parents for inheritance would be sufficient, we
-    // check using the full ancestor set here because it's more convenient to use what we have
-    // already calculated.
-    if (!args.m_bypass_limits) {
-        if (const auto err{SingleTRUCChecks(ws.m_ptx, ws.m_ancestors, ws.m_conflicts, ws.m_vsize)}) {
-            // Single transaction contexts only.
-            if (args.m_allow_sibling_eviction && err->second != nullptr) {
-                // We should only be considering where replacement is considered valid as well.
-                Assume(args.m_allow_replacement);
-
-                // Potential sibling eviction. Add the sibling to our list of mempool conflicts to be
-                // included in RBF checks.
-                ws.m_conflicts.insert(err->second->GetHash());
-                // Adding the sibling to m_iters_conflicting here means that it doesn't count towards
-                // RBF Carve Out above. This is correct, since removing to-be-replaced transactions from
-                // the descendant count is done separately in SingleTRUCChecks for TRUC transactions.
-                ws.m_iters_conflicting.insert(m_pool.GetIter(err->second->GetHash()).value());
-                ws.m_sibling_eviction = true;
-                // The sibling will be treated as part of the to-be-replaced set in ReplacementChecks.
-                // Note that we are not checking whether it opts in to replaceability via BIP125 or TRUC
-                // (which is normally done in PreChecks). However, the only way a TRUC transaction can
-                // have a non-TRUC and non-BIP125 descendant is due to a reorg.
-            } else {
-                return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "TRUC-violation", err->first);
-            }
-        }
-    }
-
-    // A transaction that spends outputs that would be replaced by it is invalid. Now
-    // that we have the set of all ancestors we can detect this
-    // pathological case by making sure ws.m_conflicts and ws.m_ancestors don't
-    // intersect.
-    if (const auto err_string{EntriesAndTxidsDisjoint(ws.m_ancestors, ws.m_conflicts, hash)}) {
-        // We classify this as a consensus error because a transaction depending on something it
-        // conflicts with would be inconsistent.
-        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-spends-conflicting-tx", *err_string);
-    }
-
-    // We want to detect conflicts in any tx in a package to trigger package RBF logic
-    m_subpackage.m_rbf |= !ws.m_conflicts.empty();
-    */
+    // Blackcoin: RBF and TRUC (SingleTRUCChecks / conflict-replacement) disabled.
 
     return true;
 }
 
-/*
-// Blackcoin: no RBF
-bool MemPoolAccept::ReplacementChecks(Workspace& ws)
-{
-    AssertLockHeld(cs_main);
-    AssertLockHeld(m_pool.cs);
-
-    const CTransaction& tx = *ws.m_ptx;
-    const uint256& hash = ws.m_hash;
-    TxValidationState& state = ws.m_state;
-
-    CFeeRate newFeeRate(ws.m_modified_fees, ws.m_vsize);
-    // Enforce Rule #6. The replacement transaction must have a higher feerate than its direct conflicts.
-    // - The motivation for this check is to ensure that the replacement transaction is preferable for
-    //   block-inclusion, compared to what would be removed from the mempool.
-    // - This logic predates ancestor feerate-based transaction selection, which is why it doesn't
-    //   consider feerates of descendants.
-    // - Note: Ancestor feerate-based transaction selection has made this comparison insufficient to
-    //   guarantee that this is incentive-compatible for miners, because it is possible for a
-    //   descendant transaction of a direct conflict to pay a higher feerate than the transaction that
-    //   might replace them, under these rules.
-    if (const auto err_string{PaysMoreThanConflicts(ws.m_iters_conflicting, newFeeRate, hash)}) {
-        // This fee-related failure is TX_RECONSIDERABLE because validating in a package may change
-        // the result.
-        return state.Invalid(TxValidationResult::TX_RECONSIDERABLE,
-                             strprintf("insufficient fee%s", ws.m_sibling_eviction ? " (including sibling eviction)" : ""), *err_string);
-    }
-
-    // Calculate all conflicting entries and enforce Rule #5.
-    if (const auto err_string{GetEntriesForConflicts(tx, m_pool, ws.m_iters_conflicting, m_subpackage.m_all_conflicts)}) {
-        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
-                             strprintf("too many potential replacements%s", ws.m_sibling_eviction ? " (including sibling eviction)" : ""), *err_string);
-    }
-    // Enforce Rule #2.
-    if (const auto err_string{HasNoNewUnconfirmed(tx, m_pool, m_subpackage.m_all_conflicts)}) {
-        // Sibling eviction is only done for TRUC transactions, which cannot have multiple ancestors.
-        Assume(!ws.m_sibling_eviction);
-        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY,
-                             strprintf("replacement-adds-unconfirmed%s", ws.m_sibling_eviction ? " (including sibling eviction)" : ""), *err_string);
-    }
-
-    // Check if it's economically rational to mine this transaction rather than the ones it
-    // replaces and pays for its own relay fees. Enforce Rules #3 and #4.
-    for (CTxMemPool::txiter it : m_subpackage.m_all_conflicts) {
-        m_subpackage.m_conflicting_fees += it->GetModifiedFee();
-        m_subpackage.m_conflicting_size += it->GetTxSize();
-    }
-    if (const auto err_string{PaysForRBF(m_subpackage.m_conflicting_fees, ws.m_modified_fees, ws.m_vsize,
-                                         m_pool.m_opts.incremental_relay_feerate, hash)}) {
-        // Result may change in a package context
-        return state.Invalid(TxValidationResult::TX_RECONSIDERABLE,
-                             strprintf("insufficient fee%s", ws.m_sibling_eviction ? " (including sibling eviction)" : ""), *err_string);
-    }
-}
-*/
+// Blackcoin: RBF disabled (MemPoolAccept::ReplacementChecks omitted).
 
 bool MemPoolAccept::PackageMempoolChecks(const std::vector<CTransactionRef>& txns,
                                          std::vector<Workspace>& workspaces,
@@ -1183,80 +1037,7 @@ bool MemPoolAccept::PackageMempoolChecks(const std::vector<CTransactionRef>& txn
         return package_state.Invalid(PackageValidationResult::PCKG_POLICY, "package-mempool-limits", util::ErrorString(result).original);
     }
 
-    /*
-    // Blackcoin: no RBF
-    // No conflicts means we're finished. Further checks are all RBF-only.
-    if (!m_subpackage.m_rbf) return true;
-
-    // We're in package RBF context; replacement proposal must be size 2
-    if (workspaces.size() != 2 || !Assume(IsChildWithParents(txns))) {
-        return package_state.Invalid(PackageValidationResult::PCKG_POLICY, "package RBF failed: package must be 1-parent-1-child");
-    }
-
-    // If the package has in-mempool ancestors, we won't consider a package RBF
-    // since it would result in a cluster larger than 2.
-    // N.B. To relax this constraint we will need to revisit how CCoinsViewMemPool::PackageAddTransaction
-    // is being used inside AcceptMultipleTransactions to track available inputs while processing a package.
-    for (const auto& ws : workspaces) {
-        if (!ws.m_ancestors.empty()) {
-            return package_state.Invalid(PackageValidationResult::PCKG_POLICY, "package RBF failed: new transaction cannot have mempool ancestors");
-        }
-    }
-
-    // Aggregate all conflicts into one set.
-    CTxMemPool::setEntries direct_conflict_iters;
-    for (Workspace& ws : workspaces) {
-        // Aggregate all conflicts into one set.
-        direct_conflict_iters.merge(ws.m_iters_conflicting);
-    }
-
-    const auto& parent_ws = workspaces[0];
-    const auto& child_ws = workspaces[1];
-
-    // Don't consider replacements that would cause us to remove a large number of mempool entries.
-    // This limit is not increased in a package RBF. Use the aggregate number of transactions.
-    if (const auto err_string{GetEntriesForConflicts(*child_ws.m_ptx, m_pool, direct_conflict_iters,
-                                                     m_subpackage.m_all_conflicts)}) {
-        return package_state.Invalid(PackageValidationResult::PCKG_POLICY,
-                                     "package RBF failed: too many potential replacements", *err_string);
-    }
-
-    for (CTxMemPool::txiter it : m_subpackage.m_all_conflicts) {
-        m_subpackage.m_conflicting_fees += it->GetModifiedFee();
-        m_subpackage.m_conflicting_size += it->GetTxSize();
-    }
-
-    // Use the child as the transaction for attributing errors to.
-    const Txid& child_hash = child_ws.m_ptx->GetHash();
-    if (const auto err_string{PaysForRBF(m_subpackage.m_conflicting_fees,
-                                         m_subpackage.m_total_modified_fees,
-                                         m_subpackage.m_total_vsize,
-                                         m_pool.m_opts.incremental_relay_feerate, child_hash)}) {
-        return package_state.Invalid(PackageValidationResult::PCKG_POLICY,
-                                     "package RBF failed: insufficient anti-DoS fees", *err_string);
-    }
-
-    // Ensure this two transaction package is a "chunk" on its own; we don't want the child
-    // to be only paying anti-DoS fees
-    const CFeeRate parent_feerate(parent_ws.m_modified_fees, parent_ws.m_vsize);
-    const CFeeRate package_feerate(m_subpackage.m_total_modified_fees, m_subpackage.m_total_vsize);
-    if (package_feerate <= parent_feerate) {
-        return package_state.Invalid(PackageValidationResult::PCKG_POLICY,
-                                     "package RBF failed: package feerate is less than or equal to parent feerate",
-                                     strprintf("package feerate %s <= parent feerate is %s", package_feerate.ToString(), parent_feerate.ToString()));
-    }
-
-    // Check if it's economically rational to mine this package rather than the ones it replaces.
-    // This takes the place of ReplacementChecks()'s PaysMoreThanConflicts() in the package RBF setting.
-    if (const auto err_tup{ImprovesFeerateDiagram(m_pool, direct_conflict_iters, m_subpackage.m_all_conflicts, m_subpackage.m_total_modified_fees, m_subpackage.m_total_vsize)}) {
-        return package_state.Invalid(PackageValidationResult::PCKG_POLICY,
-                                     "package RBF failed: " + err_tup.value().second, "");
-    }
-
-    LogPrint(BCLog::TXPACKAGES, "package RBF checks passed: parent %s (wtxid=%s), child %s (wtxid=%s)\n",
-        txns.front()->GetHash().ToString(), txns.front()->GetWitnessHash().ToString(),
-        txns.back()->GetHash().ToString(), txns.back()->GetWitnessHash().ToString());
-    */
+    // Blackcoin: package RBF checks disabled.
 
     return true;
 }
@@ -1326,46 +1107,12 @@ bool MemPoolAccept::Finalize(const ATMPArgs& args, Workspace& ws)
 {
     AssertLockHeld(cs_main);
     AssertLockHeld(m_pool.cs);
-    /*
-    // Blackcoin: no RBF
-    const CTransaction& tx = *ws.m_ptx;
-    */
     const uint256& hash = ws.m_hash;
     TxValidationState& state = ws.m_state;
     const bool bypass_limits = args.m_bypass_limits;
     std::unique_ptr<CTxMemPoolEntry>& entry = ws.m_entry;
 
-    /*
-    // Blackcoin: no RBF
-    if (!m_subpackage.m_all_conflicts.empty()) Assume(args.m_allow_replacement);
-    // Remove conflicting transactions from the mempool
-    for (CTxMemPool::txiter it : m_subpackage.m_all_conflicts)
-    {
-        LogPrint(BCLog::MEMPOOL, "replacing mempool tx %s (wtxid=%s, fees=%s, vsize=%s). New tx %s (wtxid=%s, fees=%s, vsize=%s)\n",
-                it->GetTx().GetHash().ToString(),
-                it->GetTx().GetWitnessHash().ToString(),
-                it->GetFee(),
-                it->GetTxSize(),
-                hash.ToString(),
-                tx.GetWitnessHash().ToString(),
-                entry->GetFee(),
-                entry->GetTxSize());
-        TRACE7(mempool, replaced,
-                it->GetTx().GetHash().data(),
-                it->GetTxSize(),
-                it->GetFee(),
-                std::chrono::duration_cast<std::chrono::duration<std::uint64_t>>(it->GetTime()).count(),
-                hash.data(),
-                entry->GetTxSize(),
-                entry->GetFee()
-        );
-        m_subpackage.m_replaced_transactions.push_back(it->GetSharedTx());
-    }
-    m_pool.RemoveStaged(m_subpackage.m_all_conflicts, false, MemPoolRemovalReason::REPLACED);
-    // Don't attempt to process the same conflicts repeatedly during subpackage evaluation:
-    // they no longer exist on subsequent calls to Finalize() post-RemoveStaged
-    m_subpackage.m_all_conflicts.clear();
-    */
+    // Blackcoin: RBF disabled (no conflicting mempool transactions to evict).
 
     // Store transaction in memory
     m_pool.addUnchecked(*entry, ws.m_ancestors);
@@ -1495,16 +1242,7 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(const CTransactionRef
         return MempoolAcceptResult::Failure(ws.m_state);
     }
 
-    /*
-    // Blackcoin: no RBF
-    if (m_subpackage.m_rbf && !ReplacementChecks(ws)) {
-        if (ws.m_state.GetResult() == TxValidationResult::TX_RECONSIDERABLE) {
-            // Failed for incentives-based fee reasons. Provide the effective feerate and which tx was included.
-            return MempoolAcceptResult::FeeFailure(ws.m_state, CFeeRate(ws.m_modified_fees, ws.m_vsize), single_wtxid);
-        }
-        return MempoolAcceptResult::Failure(ws.m_state);
-    }
-    */
+    // Blackcoin: RBF disabled (ReplacementChecks omitted).
 
     // Perform the inexpensive checks first and avoid hashing and signature verification unless
     // those checks pass, to mitigate CPU exhaustion denial-of-service attacks.
@@ -1595,14 +1333,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(const std::
         m_viewmempool.PackageAddTransaction(ws.m_ptx);
     }
 
-    // At this point we have all in-mempool ancestors, and we know every transaction's vsize.
-    // Run the TRUC checks on the package.
-    for (Workspace& ws : workspaces) {
-        if (auto err{PackageTRUCChecks(ws.m_ptx, ws.m_vsize, txns, ws.m_ancestors)}) {
-            package_state.Invalid(PackageValidationResult::PCKG_POLICY, "TRUC-violation", err.value());
-            return PackageMempoolAcceptResult(package_state, {});
-        }
-    }
+    // Blackcoin: RBF / TRUC disabled (TX_MAX_STANDARD_VERSION = 2; PackageTRUCChecks omitted).
 
     // Transactions must meet two minimum feerates: the mempool minimum fee and min relay fee.
     // For transactions consisting of exactly one child and its parents, it suffices to use the
@@ -2078,6 +1809,13 @@ void Chainstate::CheckForkWarningConditions()
         return;
     }
 
+    // The best invalid chain is checked against the last checkpoint when it is recorded. A checkpoint
+    // header that arrives later can rule it out too, so drop it then; the next invalid chain found
+    // takes its place.
+    if (m_chainman.m_best_invalid && m_chainman.ForksBelowLastCheckpoint(m_chainman.m_best_invalid)) {
+        m_chainman.m_best_invalid = nullptr;
+    }
+
     if (m_chainman.m_best_invalid && m_chainman.m_best_invalid->nChainWork > m_chain.Tip()->nChainWork + (GetBlockProof(*m_chain.Tip()) * 6)) {
         LogPrintf("%s: Warning: Found invalid chain at least ~6 blocks longer than our best chain.\nChain state database corruption likely.\n", __func__);
         m_chainman.GetNotifications().warningSet(
@@ -2092,9 +1830,7 @@ void Chainstate::CheckForkWarningConditions()
 void Chainstate::InvalidChainFound(CBlockIndex* pindexNew)
 {
     AssertLockHeld(cs_main);
-    if (!m_chainman.m_best_invalid || pindexNew->nChainWork > m_chainman.m_best_invalid->nChainWork) {
-        m_chainman.m_best_invalid = pindexNew;
-    }
+    m_chainman.MaybeUpdateBestInvalid(pindexNew);
     if (m_chainman.m_best_header != nullptr && m_chainman.m_best_header->GetAncestor(pindexNew->nHeight) == pindexNew) {
         m_chainman.m_best_header = m_chain.Tip();
     }
@@ -2417,8 +2153,8 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     */
     // Blackcoin: needed for sigs
     // BIP16 and DERSIG (BIP66) is always active
-    // Blackcoin also requires DER encoding of pubkeys and low S in sigs
-    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_DERKEY | SCRIPT_VERIFY_LOW_S};
+    // Blackcoin also requires low S in sigs
+    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S};
 
     const auto it{consensusparams.script_flag_exceptions.find(*Assert(block_index.phashBlock))};
     if (it != consensusparams.script_flag_exceptions.end()) {
@@ -2447,11 +2183,12 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_TAPROOT;
     }
 
-    // Protocol V3.2: reject spending outputs with upgradable/unknown witness
-    // versions (v > 1, and v1 before Taproot activates). Without this flag the
-    // interpreter treats unknown witness versions as anyone-can-spend. Once
-    // SCRIPT_VERIFY_TAPROOT is active (testnet, regtest, or mainnet after BIP-9
-    // activation), v1 is handled before this flag is checked in interpreter.cpp.
+    // Protocol V3.2: reject spending outputs with unknown/upgradable witness
+    // programs (v > 1, non-32-byte v1, and P2SH-wrapped v1). Without this flag
+    // the interpreter treats them as anyone-can-spend. Note that 32-byte native
+    // v1 (P2TR) matches earlier in VerifyWitnessProgram() (interpreter.cpp) and
+    // is governed solely by SCRIPT_VERIFY_TAPROOT (anyone-can-spend in blocks
+    // until BIP-9 Taproot activates, and enforced once active).
     // Creation of v > 1 outputs is blocked at the same gate in ContextualCheckBlock.
     if (consensusparams.IsProtocolV3_2(block_index.GetBlockTime())) {
         flags |= SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM;
@@ -2510,6 +2247,16 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // verify that the view's current state corresponds to the previous block
     uint256 hashPrevBlock = pindex->pprev == nullptr ? uint256() : pindex->pprev->GetBlockHash();
     assert(hashPrevBlock == view.GetBestBlock());
+
+    // Defense-in-depth (including -reindex-chainstate): enforce PoW cutoff and header/body PoS parity
+    if (pindex->nHeight > params.GetConsensus().nLastPOWBlock && block.IsProofOfWork()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "reject-pow",
+                             strprintf("%s: reject proof-of-work at height %d", __func__, pindex->nHeight));
+    }
+    if (!fJustCheck && pindex->IsProofOfStake() != block.IsProofOfStake()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-block-type-mismatch",
+                             "block PoS/PoW type does not match block index header flags");
+    }
 
     // blackcoin: Check proof-of-stake
     if (block.IsProofOfStake() && params.GetConsensus().IsProtocolV3(block.GetBlockTime())) {
@@ -2759,11 +2506,15 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<SecondsDouble>(m_chainman.time_verify),
              Ticks<MillisecondsDouble>(m_chainman.time_verify) / m_chainman.num_blocks_total);
 
-    // blackcoin: Set proof-of-stake hash modifier
-    pindex->nStakeModifier = ComputeStakeModifier(pindex->pprev, block.IsProofOfStake() ? block.vtx[1]->vin[0].prevout.hash.ToUint256() : block.GetHash());
-
     if (fJustCheck)
         return true;
+
+    // blackcoin: Set proof-of-stake hash modifier
+    const uint256 new_modifier = ComputeStakeModifier(pindex->pprev, block.IsProofOfStake() ? block.vtx[1]->vin[0].prevout.hash.ToUint256() : block.GetHash());
+    if (pindex->nStakeModifier != new_modifier) {
+        pindex->nStakeModifier = new_modifier;
+        m_blockman.m_dirty_blockindex.insert(pindex);
+    }
 
     if (!m_blockman.WriteUndoDataForBlock(blockundo, state, *pindex)) {
         return false;
@@ -3269,8 +3020,8 @@ CBlockIndex* Chainstate::FindMostWorkChain()
             bool fMissingData = !(pindexTest->nStatus & BLOCK_HAVE_DATA);
             if (fFailedChain || fMissingData) {
                 // Candidate chain is not usable (either invalid or missing data)
-                if (fFailedChain && (m_chainman.m_best_invalid == nullptr || pindexNew->nChainWork > m_chainman.m_best_invalid->nChainWork)) {
-                    m_chainman.m_best_invalid = pindexNew;
+                if (fFailedChain) {
+                    m_chainman.MaybeUpdateBestInvalid(pindexNew);
                 }
                 CBlockIndex *pindexFailed = pindexNew;
                 // Remove the entire chain from the set.
@@ -3395,7 +3146,12 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
         // any disconnected transactions back to the mempool.
         MaybeUpdateMempoolForReorg(disconnectpool, true);
     }
-    if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
+    if (m_mempool) {
+        const CBlockIndex* const tip = this->m_chain.Tip();
+        const int64_t nMempoolBlockTime = tip ? std::max<int64_t>(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())
+                                              : GetAdjustedTimeSeconds();
+        m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1, nMempoolBlockTime);
+    }
 
     CheckForkWarningConditions();
 
@@ -3949,7 +3705,7 @@ static bool CheckBlockSignature(const CBlock& block)
     return false;
 }
 
-static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, Chainstate& chainstate, bool fCheckPOW = true)
+static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true)
 {
     // Check block version
     if (block.nVersion < 7 && consensusParams.IsProtocolV2(block.GetBlockTime()))
@@ -3959,10 +3715,6 @@ static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& st
     if (fCheckPOW && !CheckProofOfWork(block.GetPoWHash(), block.nBits, consensusParams)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
     }
-
-    // Check timestamp
-    if (block.GetBlockTime() > FutureDrift(chainstate, GetAdjustedTimeSeconds()))
-        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-new", "block timestamp too far in the future");
 
     return true;
 }
@@ -4055,19 +3807,20 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
     if (block.fChecked)
         return true;
 
+    // Check the merkle root before PoW/body-type header checks so a mutated body
+    // cannot mark a valid PoS header as BLOCK_FAILED_VALID.
+    if (fCheckMerkleRoot && !CheckMerkleRoot(block, state)) {
+        return false;
+    }
+
     // Check that the header is valid (particularly PoW).  This is mostly
     // redundant with the call in AcceptBlockHeader.
-    if (!CheckBlockHeader(block, state, consensusParams, chainstate, fCheckPOW && block.IsProofOfWork()))
+    if (!CheckBlockHeader(block, state, consensusParams, fCheckPOW && block.IsProofOfWork()))
         return false;
 
     // Signet only: check block solution
     if (consensusParams.signet_blocks && fCheckPOW && !CheckSignetBlockSolution(block, consensusParams)) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-signet-blksig", "signet block signature validation failure");
-    }
-
-    // Check the merkle root.
-    if (fCheckMerkleRoot && !CheckMerkleRoot(block, state)) {
-        return false;
     }
 
     // All potential-corruption validation must be done before we do any
@@ -4087,8 +3840,11 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
         if (block.vtx[i]->IsCoinBase())
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-multiple", "more than one coinbase");
 
-    // Check coinbase timestamp
-    if (block.GetBlockTime() > FutureDrift(chainstate, block.vtx[0]->nTime ? (int64_t)block.vtx[0]->nTime : block.GetBlockTime()))
+    // Check coinbase timestamp (v1 coinbase only; v2+ txs have no serialized nTime)
+    const int64_t nCoinbaseTime = (static_cast<int32_t>(block.vtx[0]->version) < 2 && block.vtx[0]->nTime)
+        ? (int64_t)block.vtx[0]->nTime
+        : block.GetBlockTime();
+    if (block.GetBlockTime() > FutureDrift(chainstate, nCoinbaseTime))
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-time", "coinbase timestamp is too early");
 
     // Check coinstake timestamp
@@ -4132,8 +3888,8 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
                                  strprintf("Transaction check failed (tx hash %s) %s", tx->GetHash().ToString(), tx_state.GetDebugMessage()));
         }
 
-        // Check transaction timestamp (gated on Protocol V3.2 so 26.2 and 28.4 stay aligned before activation)
-        if (consensusParams.IsProtocolV3_2(block.GetBlockTime()) && tx->nTime && block.GetBlockTime() < (int64_t)tx->nTime)
+        // Check transaction timestamp for v1 txs (v2+ txs have no serialized nTime; gated on Protocol V3.2 so 26.2 and 28.4 stay aligned before activation)
+        if (consensusParams.IsProtocolV3_2(block.GetBlockTime()) && static_cast<int32_t>(tx->version) < 2 && tx->nTime && block.GetBlockTime() < (int64_t)tx->nTime)
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-tx-time", strprintf("%s : block timestamp earlier than transaction timestamp", __func__));
     }
     unsigned int nSigOps = 0;
@@ -4192,14 +3948,21 @@ std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock&
 
 bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams)
 {
-    // Blackcoin ToDo: enable the check for PoW headers
-    /*
-    return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return CheckProofOfWork(header.GetHash(), header.nBits, consensusParams);});
-    */
-    return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return true; });
-
+    const arith_uint256 bnMaxPosTarget = std::max(UintToArith256(consensusParams.posLimit), UintToArith256(consensusParams.powLimit));
+    return std::all_of(headers.cbegin(), headers.cend(), [&](const auto& header) {
+        if (header.nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) {
+            if (consensusParams.IsProtocolV2(header.GetBlockTime()) &&
+                (header.GetBlockTime() & consensusParams.nStakeTimestampMask) != 0) {
+                return false;
+            }
+            bool fNegative{false};
+            bool fOverflow{false};
+            arith_uint256 bnTarget;
+            bnTarget.SetCompact(header.nBits, &fNegative, &fOverflow);
+            return !fNegative && !fOverflow && bnTarget != 0 && bnTarget <= bnMaxPosTarget;
+        }
+        return CheckProofOfWork(header.GetPoWHash(), header.nBits, consensusParams);
+    });
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)
@@ -4266,7 +4029,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 
     // Check maximum reorg depth
     if (chain.Height() - nHeight >= consensusParams.nMaxReorganizationDepth) {
-        LogPrintf("ERROR: %s: forked chain older than max reorganization depth (height %d)\n", __func__, nHeight);
+        LogPrint(BCLog::VALIDATION, "%s: forked chain older than max reorganization depth (height %d, hash %s)\n", __func__, nHeight, block.GetHash().ToString());
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "older-than-maxreorg-depth");
     }
 
@@ -4285,7 +4048,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         // BlockIndex().
         const CBlockIndex* pcheckpoint = blockman.GetLastCheckpoint(chainman.GetParams().Checkpoints());
         if (pcheckpoint && nHeight < pcheckpoint->nHeight) {
-            LogPrintf("ERROR: %s: forked chain older than last checkpoint (height %d)\n", __func__, nHeight);
+            LogPrint(BCLog::VALIDATION, "%s: forked chain older than last checkpoint (height %d, hash %s)\n", __func__, nHeight, block.GetHash().ToString());
             return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "bad-fork-prior-to-checkpoint");
         }
         if (!blockman.CheckHardened(nHeight, block.GetHash(), chainman.GetParams().Checkpoints())) {
@@ -4296,7 +4059,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     // Qtum: rolling checkpoinsts
     // Check that the block satisfies synchronized checkpoint
     if (!blockman.CheckSyncCheckpoint(nHeight, chain.Tip()))
-        return state.Invalid(BlockValidationResult::BLOCK_HEADER_SYNC, "bad-fork-prior-to-synch-checkpoint", strprintf("%s: forked chain older than synchronized checkpoint (height %d)", __func__, nHeight));
+        return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "bad-fork-prior-to-synch-checkpoint", strprintf("%s: forked chain older than synchronized checkpoint (height %d)", __func__, nHeight));
 
     // Check timestamp against prev
     if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())
@@ -4314,8 +4077,10 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         }
     }
 
-    // Check timestamp
-    if (block.Time() > NodeClock::now() + std::chrono::seconds{MAX_FUTURE_BLOCK_TIME}) {
+    // Check timestamp (Blackcoin: FutureDrift enforces +15s under Protocol V2+,
+    // +10m pre-V2, and +24h on regtest; returns BLOCK_TIME_FUTURE so slight peer
+    // clock skew does not ban peers and ConnectBlock() cannot poison valid blocks).
+    if (block.GetBlockTime() > FutureDrift(chain, GetAdjustedTimeSeconds())) {
         return state.Invalid(BlockValidationResult::BLOCK_TIME_FUTURE, "time-too-new", "block timestamp too far in the future");
     }
 
@@ -4331,6 +4096,25 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& state, const ChainstateManager& chainman, const CBlockIndex* pindexPrev)
 {
     const int nHeight = pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1;
+
+    // Re-validate PoS/PoW-dependent header rules against the actual block body
+    // (header.nFlags is not covered by the block hash).
+    if (pindexPrev != nullptr) {
+        const Consensus::Params& consensusParams = chainman.GetConsensus();
+        const bool fProofOfStake = block.IsProofOfStake();
+        if (block.nBits != GetNextTargetRequired(pindexPrev, consensusParams, fProofOfStake)) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits",
+                                 strprintf("%s: incorrect %s", __func__, !fProofOfStake ? "proof-of-work" : "proof-of-stake"));
+        }
+        if (nHeight > consensusParams.nLastPOWBlock && !fProofOfStake) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "reject-pow",
+                                 strprintf("%s: reject proof-of-work at height %d", __func__, nHeight));
+        }
+        if (nHeight > consensusParams.nLastPOWBlock && !CheckStakeBlockTimestamp(block.GetBlockTime())) {
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-pos-time",
+                                 "incorrect pos block timestamp");
+        }
+    }
 
     // Enforce BIP113 (Median Time Past).
     bool enforce_locktime_median_time_past{false};
@@ -4420,10 +4204,31 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             if (ppindex)
                 *ppindex = pindex;
             if (pindex->nStatus & BLOCK_FAILED_MASK) {
+                if (m_options.checkpoints_enabled) {
+                    const CBlockIndex* pcheckpoint = m_blockman.GetLastCheckpoint(GetParams().Checkpoints());
+                    if (pcheckpoint && pindex->nHeight <= pcheckpoint->nHeight) {
+                        const char* reason = pindex->nHeight == pcheckpoint->nHeight ? "bad-fork-hardened-checkpoint" : "bad-fork-prior-to-checkpoint";
+                        LogPrint(BCLog::VALIDATION, "%s: forked chain older than last checkpoint (height %d, hash %s)\n", __func__, pindex->nHeight, hash.ToString());
+                        return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, reason);
+                    }
+                }
                 LogPrint(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
                 return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
             }
             return true;
+        }
+
+        // Reject forks prior to (or conflicting with) a known checkpoint before the rolling timestamp check
+        if (m_options.checkpoints_enabled) {
+            if (auto mi_prev{m_blockman.m_block_index.find(block.hashPrevBlock)}; mi_prev != m_blockman.m_block_index.end()) {
+                const CBlockIndex* pcheckpoint = m_blockman.GetLastCheckpoint(GetParams().Checkpoints());
+                const int nHeight = mi_prev->second.nHeight + 1;
+                if (pcheckpoint && nHeight <= pcheckpoint->nHeight) {
+                    const char* reason = nHeight == pcheckpoint->nHeight ? "bad-fork-hardened-checkpoint" : "bad-fork-prior-to-checkpoint";
+                    LogPrint(BCLog::VALIDATION, "%s: forked chain older than last checkpoint (height %d, hash %s)\n", __func__, nHeight, hash.ToString());
+                    return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, reason);
+                }
+            }
         }
 
         // Qtum: rolling checkpoints
@@ -4454,7 +4259,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             fSetAsProofOfStake = true;
         }
 
-        if (!CheckBlockHeader(block, state, GetConsensus(), chainstate, !fProofOfStake))
+        if (!CheckBlockHeader(block, state, GetConsensus(), !fProofOfStake))
         {
             LogPrint(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
             return false;
@@ -4540,7 +4345,6 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
     {
         LOCK(cs_main);
         bool bFirst = true;
-        bool fInstantBan = false;
         for (size_t i = 0; i < headers.size(); ++i) {
             const CBlockHeader& header = headers[i];
 
@@ -4549,10 +4353,6 @@ bool ChainstateManager::ProcessNewBlockHeaders(const std::vector<CBlockHeader>& 
             CheckBlockIndex();
 
             if (!accepted) {
-                // if we have seen a duplicate stake in this header list previously, then ban immediately
-                if (fInstantBan) {
-                    state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, state.GetRejectReason(), "instant ban, due to duplicate header in the chain");
-                }
                 return false;
             }
             if (ppindex) {
@@ -4665,6 +4465,16 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
         return false;
     }
 
+    // Reconcile cached header nFlags with the validated block body
+    if (pindex->IsProofOfStake() != block.IsProofOfStake()) {
+        if (block.IsProofOfStake()) {
+            pindex->nFlags |= CBlockIndex::BLOCK_PROOF_OF_STAKE;
+        } else {
+            pindex->nFlags &= ~CBlockIndex::BLOCK_PROOF_OF_STAKE;
+        }
+        m_blockman.m_dirty_blockindex.insert(pindex);
+    }
+
     // Header is valid/has work, merkle tree and segwit merkle tree are good...RELAY NOW
     // (but if it does not build on our best tip, let the SendMessages loop relay it).
     // Blackcoin: only fast-announce PoW blocks here; PoS blocks are not kernel-verified
@@ -4773,7 +4583,10 @@ MempoolAcceptResult ChainstateManager::ProcessTransaction(const CTransactionRef&
         return MempoolAcceptResult::Failure(state);
     }
     auto result = AcceptToMemoryPool(active_chainstate, tx, GetTime(), /*bypass_limits=*/ false, test_accept);
-    active_chainstate.GetMempool()->check(active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1);
+    const CBlockIndex* const tip = active_chainstate.m_chain.Tip();
+    const int64_t nMempoolBlockTime = tip ? std::max<int64_t>(tip->GetBlockTime() + 1, GetAdjustedTimeSeconds())
+                                          : GetAdjustedTimeSeconds();
+    active_chainstate.GetMempool()->check(active_chainstate.CoinsTip(), active_chainstate.m_chain.Height() + 1, nMempoolBlockTime);
     return result;
 }
 
@@ -4815,24 +4628,29 @@ bool TestBlockValidity(BlockValidationState& state,
     return true;
 }
 
-bool IsCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock, bool checkLowS)
+bool IsCanonicalBlockSignature(const CBlock& block, bool checkLowS)
 {
-    if (pblock->IsProofOfWork()) {
-        return pblock->vchBlockSig.empty();
+    if (block.IsProofOfWork()) {
+        return block.vchBlockSig.empty();
     }
 
-    return checkLowS ? IsLowDERSignature(pblock->vchBlockSig, nullptr, false) : IsDERSignature(pblock->vchBlockSig, nullptr, false);
+    return checkLowS ? IsLowDERSignature(block.vchBlockSig, nullptr, false) : IsDERSignature(block.vchBlockSig, nullptr, false);
+}
+
+bool CheckCanonicalBlockSignature(const CBlock& block)
+{
+    // Check block signature encoding
+    bool ret = IsCanonicalBlockSignature(block, false);
+
+    // Check block signature encoding (low-s)
+    if (ret) ret = IsCanonicalBlockSignature(block, true);
+
+    return ret;
 }
 
 bool CheckCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock)
 {
-    // Check block signature encoding
-    bool ret = IsCanonicalBlockSignature(pblock, false);
-
-    // Check block signature encoding (low-s)
-    if (ret) ret = IsCanonicalBlockSignature(pblock, true);
-
-    return ret;
+    return CheckCanonicalBlockSignature(*pblock);
 }
 
 // Blackcoin: no pruning
@@ -5148,6 +4966,27 @@ void Chainstate::ClearBlockIndexCandidates()
     setBlockIndexCandidates.clear();
 }
 
+bool ChainstateManager::ForksBelowLastCheckpoint(const CBlockIndex* pindex)
+{
+    AssertLockHeld(cs_main);
+    if (!m_options.checkpoints_enabled) return false;
+    const CBlockIndex* checkpoint{m_blockman.GetLastCheckpoint(GetParams().Checkpoints())};
+    if (!checkpoint) return false;
+    return pindex->nHeight < checkpoint->nHeight || pindex->GetAncestor(checkpoint->nHeight) != checkpoint;
+}
+
+void ChainstateManager::MaybeUpdateBestInvalid(CBlockIndex* pindex)
+{
+    AssertLockHeld(cs_main);
+    if (m_best_invalid && ForksBelowLastCheckpoint(m_best_invalid)) {
+        m_best_invalid = nullptr;
+    }
+    if (pindex && !ForksBelowLastCheckpoint(pindex) &&
+        (!m_best_invalid || pindex->nChainWork > m_best_invalid->nChainWork)) {
+        m_best_invalid = pindex;
+    }
+}
+
 bool ChainstateManager::LoadBlockIndex()
 {
     AssertLockHeld(cs_main);
@@ -5175,8 +5014,8 @@ bool ChainstateManager::LoadBlockIndex()
                     chainstate->TryAddBlockIndexCandidate(pindex);
                 }
             }
-            if (pindex->nStatus & BLOCK_FAILED_MASK && (!m_best_invalid || pindex->nChainWork > m_best_invalid->nChainWork)) {
-                m_best_invalid = pindex;
+            if (pindex->nStatus & BLOCK_FAILED_MASK) {
+                MaybeUpdateBestInvalid(pindex);
             }
             if (pindex->IsValid(BLOCK_VALID_TREE) && (m_best_header == nullptr || CBlockIndexWorkComparator()(m_best_header, pindex)))
                 m_best_header = pindex;

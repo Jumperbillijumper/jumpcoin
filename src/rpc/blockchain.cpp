@@ -454,7 +454,11 @@ static RPCHelpMan getdifficulty()
                 "\nReturns the proof-of-stake difficulty as a multiple of the minimum difficulty.\n",
                 {},
                 RPCResult{
-                    RPCResult::Type::NUM, "", "the proof-of-work difficulty as a multiple of the minimum difficulty."},
+                    RPCResult::Type::OBJ, "", "",
+                    {
+                        {RPCResult::Type::NUM, "proof-of-work", "the proof-of-work difficulty as a multiple of the minimum difficulty."},
+                        {RPCResult::Type::NUM, "proof-of-stake", "the proof-of-stake difficulty as a multiple of the minimum difficulty."},
+                    }},
                 RPCExamples{
                     HelpExampleCli("getdifficulty", "")
             + HelpExampleRpc("getdifficulty", "")
@@ -583,6 +587,8 @@ static RPCHelpMan getblockheader()
                             {RPCResult::Type::NUM, "difficulty", "The difficulty"},
                             {RPCResult::Type::STR_HEX, "chainwork", "Expected number of hashes required to produce the current chain"},
                             {RPCResult::Type::NUM, "nTx", "The number of transactions in the block"},
+                            {RPCResult::Type::STR, "flags", "Block type (\"proof-of-stake\" or \"proof-of-work\")"},
+                            {RPCResult::Type::STR_HEX, "modifier", "The stake modifier hash (in hex)"},
                             {RPCResult::Type::STR_HEX, "previousblockhash", /*optional=*/true, "The hash of the previous block (if available)"},
                             {RPCResult::Type::STR_HEX, "nextblockhash", /*optional=*/true, "The hash of the next block (if available)"},
                         }},
@@ -734,6 +740,9 @@ static RPCHelpMan getblock()
                     {RPCResult::Type::NUM, "difficulty", "The difficulty"},
                     {RPCResult::Type::STR_HEX, "chainwork", "Expected number of hashes required to produce the chain up to this block (in hex)"},
                     {RPCResult::Type::NUM, "nTx", "The number of transactions in the block"},
+                    {RPCResult::Type::STR, "flags", "Block type (\"proof-of-stake\" or \"proof-of-work\")"},
+                    {RPCResult::Type::STR_HEX, "modifier", "The stake modifier hash (in hex)"},
+                    {RPCResult::Type::STR_HEX, "signature", /*optional=*/true, "The proof-of-stake block signature (in hex, proof-of-stake blocks only)"},
                     {RPCResult::Type::STR_HEX, "previousblockhash", /*optional=*/true, "The hash of the previous block (if available)"},
                     {RPCResult::Type::STR_HEX, "nextblockhash", /*optional=*/true, "The hash of the next block (if available)"},
                 }},
@@ -796,13 +805,7 @@ static RPCHelpMan getblock()
     const std::vector<uint8_t> block_data{GetRawBlockChecked(chainman.m_blockman, *pblockindex)};
 
     if (verbosity <= 0) {
-        CBlock block;
-        if (!chainman.m_blockman.ReadBlockFromDisk(block, *pblockindex)) {
-            throw JSONRPCError(RPC_MISC_ERROR, "Can't read block from disk");
-        }
-        CDataStream ssBlock(SER_NETWORK);
-        ssBlock << TX_WITH_WITNESS(block);
-        return HexStr(ssBlock);
+        return HexStr(block_data);
     }
 
     CDataStream block_stream{block_data, SER_NETWORK};
@@ -1296,6 +1299,7 @@ const std::vector<RPCResult> RPCHelpForDeployment{
     {
         {RPCResult::Type::NUM, "bit", /*optional=*/true, "the bit (0-28) in the block version field used to signal this softfork (only for \"started\" and \"locked_in\" status)"},
         {RPCResult::Type::NUM_TIME, "start_time", "the minimum median time past of a block at which the bit gains its meaning"},
+        {RPCResult::Type::NUM_TIME, "timeout", "the median time past of a block at which the deployment is considered failed if not yet locked in"},
         {RPCResult::Type::NUM, "min_activation_height", "minimum height of blocks for which the rules may be enforced"},
         {RPCResult::Type::STR, "status", "status of deployment at specified block (one of \"defined\", \"started\", \"locked_in\", \"active\", \"failed\")"},
         {RPCResult::Type::NUM, "since", "height of the first block to which the status applies"},
@@ -1877,7 +1881,19 @@ static RPCHelpMan getblockstats()
             }
         }
 
-        if (tx->IsCoinBase() || tx->IsCoinStake()) {
+        if (tx->IsCoinBase()) {
+            continue;
+        }
+        if (tx->IsCoinStake()) {
+            inputs += tx->vin.size();
+            if (loop_inputs) {
+                const auto& txundo = blockUndo.vtxundo.at(i - 1);
+                for (const Coin& coin : txundo.vprevout) {
+                    const size_t prevout_size = GetSerializeSize(coin.out) + PER_UTXO_OVERHEAD;
+                    utxo_size_inc -= prevout_size;
+                    utxo_size_inc_actual -= prevout_size;
+                }
+            }
             continue;
         }
 
@@ -1936,10 +1952,14 @@ static RPCHelpMan getblockstats()
         }
     }
 
+    const size_t non_reward_txs = block.IsProofOfStake()
+        ? (block.vtx.size() > 2 ? block.vtx.size() - 2 : 0)
+        : (block.vtx.size() > 1 ? block.vtx.size() - 1 : 0);
+
     UniValue ret_all(UniValue::VOBJ);
-    ret_all.pushKV("avgfee", (block.vtx.size() > 1) ? totalfee / (block.vtx.size() - 1) : 0);
+    ret_all.pushKV("avgfee", non_reward_txs ? totalfee / non_reward_txs : 0);
     ret_all.pushKV("avgfeerate", total_weight ? (totalfee * WITNESS_SCALE_FACTOR) / total_weight : 0); // Unit: sat/vbyte
-    ret_all.pushKV("avgtxsize", (block.vtx.size() > 1) ? total_size / (block.vtx.size() - 1) : 0);
+    ret_all.pushKV("avgtxsize", non_reward_txs ? total_size / non_reward_txs : 0);
     ret_all.pushKV("blockhash", pindex.GetBlockHash().GetHex());
     ret_all.pushKV("height", (int64_t)pindex.nHeight);
     ret_all.pushKV("ins", inputs);
@@ -2736,7 +2756,7 @@ static RPCHelpMan loadtxoutset()
         "Meanwhile, the original chainstate will complete the initial block download process in "
         "the background, eventually validating up to the block that the snapshot is based upon.\n\n"
 
-        "The result is a usable bitcoind instance that is current with the network tip in a "
+        "The result is a usable blackmored instance that is current with the network tip in a "
         "matter of minutes rather than hours. UTXO snapshot are typically obtained from "
         "third-party sources (HTTP, torrent, etc.) which is reasonable since their "
         "contents are always checked by hash.\n\n"

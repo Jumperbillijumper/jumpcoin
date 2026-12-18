@@ -604,7 +604,7 @@ void CWallet::UpgradeDescriptorCache()
     SetWalletFlag(WALLET_FLAG_LAST_HARDENED_XPUB_CACHED);
 }
 
-bool CWallet::Unlock(const SecureString& strWalletPassphrase)
+bool CWallet::Unlock(const SecureString& strWalletPassphrase, std::optional<bool> staking_only)
 {
     CCrypter crypter;
     CKeyingMaterial _vMasterKey;
@@ -617,7 +617,7 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 continue; // try another master key
-            if (Unlock(_vMasterKey)) {
+            if (Unlock(_vMasterKey, staking_only)) {
                 // Now that we've unlocked, upgrade the key metadata
                 UpgradeKeyMetadata();
                 // Now that we've unlocked, upgrade the descriptor cache
@@ -2273,6 +2273,9 @@ std::optional<PSBTError> CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bo
         *n_signed = 0;
     }
     LOCK(cs_wallet);
+    if (sign && !IsLocked() && m_wallet_unlock_staking_only) {
+        return PSBTError::WALLET_UNLOCK_STAKING_ONLY;
+    }
     // Get all of the previous transactions
     for (unsigned int i = 0; i < psbtx.tx->vin.size(); ++i) {
         const CTxIn& txin = psbtx.tx->vin[i];
@@ -3240,7 +3243,8 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
             error = AmountErrMsg("paytxfee", args.GetArg("-paytxfee", ""));
             return nullptr;
         } else if (pay_tx_fee.value() > HIGH_TX_FEE_PER_KB) {
-                               _("This is the transaction fee you will pay if you send a transaction.");
+            warnings.push_back(AmountHighWarn("-paytxfee") + Untranslated(" ") +
+                               _("This is the transaction fee you will pay if you send a transaction."));
         }
 
         walletInstance->m_pay_tx_fee = CFeeRate{pay_tx_fee.value(), 1000};
@@ -3286,19 +3290,16 @@ std::shared_ptr<CWallet> CWallet::Create(WalletContext& context, const std::stri
 
     walletInstance->m_spend_zero_conf_change = args.GetBoolArg("-spendzeroconfchange", DEFAULT_SPEND_ZEROCONF_CHANGE);
 
-    std::optional<CAmount> min_staking_amount = ParseMoney(gArgs.GetArg("-minstakingamount", FormatMoney(DEFAULT_MIN_STAKING_AMOUNT)));
+    std::optional<CAmount> min_staking_amount = ParseMoney(args.GetArg("-minstakingamount", FormatMoney(DEFAULT_MIN_STAKING_AMOUNT)));
     walletInstance->m_min_staking_amount = min_staking_amount.value_or(DEFAULT_MIN_STAKING_AMOUNT);
 
-    std::optional<CAmount> reserve_balance = ParseMoney(gArgs.GetArg("-reservebalance", FormatMoney(DEFAULT_RESERVE_BALANCE)));
+    std::optional<CAmount> reserve_balance = ParseMoney(args.GetArg("-reservebalance", FormatMoney(DEFAULT_RESERVE_BALANCE)));
     walletInstance->m_reserve_balance = reserve_balance.value_or(DEFAULT_RESERVE_BALANCE);
 
-    unsigned int donation_percentage = args.GetIntArg("-donatetodevfund", DEFAULT_DONATION_PERCENTAGE);
-    if (donation_percentage <= 0) {
-        donation_percentage = MIN_DONATION_PERCENTAGE;
-    }
-    donation_percentage = std::max(donation_percentage, MIN_DONATION_PERCENTAGE);
-    donation_percentage = std::min(donation_percentage, MAX_DONATION_PERCENTAGE);
-    walletInstance->m_donation_percentage = donation_percentage;
+    const int64_t donation_percentage{
+        args.GetIntArg("-donatetodevfund", static_cast<int64_t>(DEFAULT_DONATION_PERCENTAGE))};
+    walletInstance->m_donation_percentage = static_cast<unsigned int>(
+        std::clamp<int64_t>(donation_percentage, MIN_DONATION_PERCENTAGE, MAX_DONATION_PERCENTAGE));
 
     walletInstance->WalletLogPrintf("Wallet completed loading in %15dms\n", Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
 
@@ -3614,7 +3615,7 @@ bool CWallet::Lock()
     return true;
 }
 
-bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
+bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn, std::optional<bool> staking_only)
 {
     {
         LOCK(cs_wallet);
@@ -3624,6 +3625,9 @@ bool CWallet::Unlock(const CKeyingMaterial& vMasterKeyIn)
             }
         }
         vMasterKey = vMasterKeyIn;
+        if (staking_only.has_value()) {
+            m_wallet_unlock_staking_only = *staking_only;
+        }
     }
     NotifyStatusChanged(this);
     return true;
@@ -3719,6 +3723,16 @@ std::unique_ptr<SigningProvider> CWallet::GetSolvingProvider(const CScript& scri
     // Legacy wallet
     LegacyScriptPubKeyMan* spkm = GetLegacyScriptPubKeyMan();
     if (spkm && spkm->CanProvide(script, sigdata)) return spkm->GetSolvingProvider(script);
+
+    // Blackcoin: P2PK outputs are treated as IsMine via PKHash (pkh(...) descriptor wallets);
+    // fall back to the P2PKH script with a fresh SignatureData so spendable P2PK UTXOs remain solvable.
+    std::vector<std::vector<unsigned char>> vSolutions;
+    if (Solver(script, vSolutions) == TxoutType::PUBKEY && !vSolutions.empty()) {
+        CPubKey pubkey(vSolutions[0]);
+        if (pubkey.IsValid()) {
+            return GetSolvingProvider(GetScriptForDestination(PKHash(pubkey)));
+        }
+    }
 
     return nullptr;
 }

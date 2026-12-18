@@ -95,8 +95,11 @@ int64_t UpdateTime(CBlock* pblock, const Consensus::Params& consensusParams, con
 int64_t GetMaxTransactionTime(CBlock* pblock)
 {
     int64_t maxTransactionTime = 0;
-    for (std::vector<CTransactionRef>::const_iterator it(pblock->vtx.begin()); it != pblock->vtx.end(); ++it)
-        maxTransactionTime = std::max(maxTransactionTime, (int64_t)it->get()->nTime);
+    for (std::vector<CTransactionRef>::const_iterator it(pblock->vtx.begin()); it != pblock->vtx.end(); ++it) {
+        if (static_cast<int32_t>(it->get()->version) < 2) {
+            maxTransactionTime = std::max(maxTransactionTime, (int64_t)it->get()->nTime);
+        }
+    }
     return maxTransactionTime;
 }
 
@@ -183,7 +186,14 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         pblock->nVersion = gArgs.GetIntArg("-blockversion", pblock->nVersion);
     }
 
-    pblock->nTime = GetAdjustedTimeSeconds();
+    pblock->nTime = m_options.pos_block_time ? m_options.pos_block_time : GetAdjustedTimeSeconds();
+    if (pwallet || m_options.pos_block_time) {
+        // Mask PoS block time before selecting mempool txs so v1 txs with
+        // nTime > masked block time cannot be included and fail CheckBlock (bad-tx-time).
+        pblock->nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
+        // Reserve extra block weight headroom for the coinstake tx added after addPackageTxs().
+        nBlockWeight += 12000;
+    }
     m_lock_time_cutoff = pindexPrev->GetMedianTimePast();
 
     int nPackagesSelected = 0;
@@ -218,7 +228,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         *pfPoSCancel = true;
         pblock->nBits = GetNextTargetRequired(pindexPrev, chainparams.GetConsensus(), true);
         CMutableTransaction txCoinStake;
-        txCoinStake.nTime &= ~chainparams.GetConsensus().nStakeTimestampMask;
+        // Reuse the masked block timestamp passed to addPackageTxs() so
+        // coinstake time cannot drift behind selected transactions.
+        txCoinStake.nTime = pblock->nTime;
 
         // Ghost block: valid kernel found but timestamp <= MTP.
         // The timer guard and boundary-aligned sleeps in PoSMiner()
@@ -229,8 +241,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
         // Skip staking attempts if search time has not advanced past the current MTP.
         // This avoids wasting CPU on CreateCoinStake and prevents log warning spam.
         if (nSearchTime <= pindexPrev->GetMedianTimePast()) {
-            if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
-                pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
+            if (pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time) {
+                pwallet->m_last_coin_stake_search_interval.store(nSearchTime - pwallet->m_last_coin_stake_search_time);
             }
             pwallet->m_last_coin_stake_search_time = nSearchTime;
             pwallet->m_last_coin_stake_search_tip = pindexPrev->GetBlockHash();
@@ -259,16 +271,16 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
                     pwallet->WalletLogPrintf("COINSTAKE CREATED: found kernel at timestamp %d, hash %s, search interval %ds\n",
                               txCoinStake.nTime,
                               txCoinStake.GetHash().GetHex().c_str(),
-                              pwallet->m_last_coin_stake_search_interval);
+                              pwallet->m_last_coin_stake_search_interval.load());
                 }
             }
-            if (nSearchTime > pwallet->m_last_coin_stake_search_time) {
-                pwallet->m_last_coin_stake_search_interval = nSearchTime - pwallet->m_last_coin_stake_search_time;
+            if (pwallet->m_last_coin_stake_search_time > 0 && nSearchTime > pwallet->m_last_coin_stake_search_time) {
+                pwallet->m_last_coin_stake_search_interval.store(nSearchTime - pwallet->m_last_coin_stake_search_time);
             }
             pwallet->m_last_coin_stake_search_time = nSearchTime;
             pwallet->m_last_coin_stake_search_tip = currentTipHash;
             LogPrint(BCLog::COINSTAKE, "[%s] Wallet timer updated: interval=%d, last_search_time=%d (%s)\n",
-                     pwallet->GetName(), pwallet->m_last_coin_stake_search_interval, pwallet->m_last_coin_stake_search_time,
+                     pwallet->GetName(), pwallet->m_last_coin_stake_search_interval.load(), pwallet->m_last_coin_stake_search_time,
                      FormatISO8601DateTime(pwallet->m_last_coin_stake_search_time));
         }
         if (*pfPoSCancel) {
@@ -345,8 +357,9 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
         if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
             return false;
         }
-        // peercoin: timestamp limit
-        if (it->GetTx().nTime > GetAdjustedTimeSeconds() || (nTime && it->GetTx().nTime > nTime)) {
+        // peercoin: timestamp limit (v1 txs only; v2+ txs have no serialized nTime)
+        if (static_cast<int32_t>(it->GetTx().version) < 2 &&
+            (it->GetTx().nTime > GetAdjustedTimeSeconds() || (nTime && it->GetTx().nTime > nTime))) {
             return false;
         }
     }
@@ -564,7 +577,7 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
 void IncrementExtraNonce(CBlock* pblock, const CBlockIndex* pindexPrev, unsigned int& nExtraNonce)
 {
     // Update nExtraNonce
-    static uint256 hashPrevBlock;
+    static thread_local uint256 hashPrevBlock;
     if (hashPrevBlock != pblock->hashPrevBlock) {
         nExtraNonce = 0;
         hashPrevBlock = pblock->hashPrevBlock;
@@ -618,8 +631,11 @@ bool SleepStaker(CWallet *pwallet, uint64_t milliseconds) {
 
     auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(milliseconds);
 
-    // Check flag BEFORE waiting to prevent race where notification arrives
-    // between checking IsStakeClosing() and calling wait_until()
+    // Check closing first so StopStake() exits immediately even if a new-block
+    // notification is pending, then check m_new_block_arrived before waiting.
+    if (pwallet->IsStakeClosing()) {
+        return false;
+    }
     if (pwallet->m_new_block_arrived.exchange(false)) {
         return true;
     }
@@ -629,6 +645,9 @@ bool SleepStaker(CWallet *pwallet, uint64_t milliseconds) {
             return false;
 
         auto result = pwallet->cv_new_block.wait_until(lock, deadline);
+
+        if (pwallet->IsStakeClosing())
+            return false;
 
         if (result == std::cv_status::no_timeout) {
             if (pwallet->m_new_block_arrived.exchange(false)) {
@@ -739,7 +758,7 @@ void PoSMiner(CWallet *pwallet)
         });
 
         if (!std::get_if<CNoDestination>(&dest) && !std::holds_alternative<PKHash>(dest)) {
-            pwallet->DelAddressBook(dest, /*force=*/true);
+            pwallet->SetAddressBook(dest, "", wallet::AddressPurpose::RECEIVE);
             dest = CNoDestination();
         }
 
@@ -770,7 +789,7 @@ void PoSMiner(CWallet *pwallet)
             // active cycle so the UI/RPC do not flicker on brief wakes.
             while (pwallet->IsLocked() || !pwallet->m_enabled_staking || !pwallet->chain().chainman().m_blockman.m_blockfiles_indexed || pwallet->chain().chainman().m_blockman.m_importing || pwallet->IsScanning()) {
                 pwallet->m_staker_active.store(false);
-                pwallet->m_last_coin_stake_search_interval = 0;
+                pwallet->m_last_coin_stake_search_interval.store(0);
                 if (!SleepStaker(pwallet, 5000))
                     return;
             }
@@ -780,7 +799,7 @@ void PoSMiner(CWallet *pwallet)
             if (!Params().MineBlocksOnDemand()) {
                 while (pwallet->chain().getNodeCount(ConnectionDirection::Both) == 0 || pwallet->chain().isInitialBlockDownload()) {
                     pwallet->m_staker_active.store(false);
-                    pwallet->m_last_coin_stake_search_interval = 0;
+                    pwallet->m_last_coin_stake_search_interval.store(0);
                     if (!SleepStaker(pwallet, 10000))
                         return;
                 }
@@ -788,7 +807,7 @@ void PoSMiner(CWallet *pwallet)
 
             while (GuessVerificationProgress(Params().TxData(), pwallet->chain().getTip()) < 0.996) {
                 pwallet->m_staker_active.store(false);
-                pwallet->m_last_coin_stake_search_interval = 0;
+                pwallet->m_last_coin_stake_search_interval.store(0);
                 pwallet->WalletLogPrintf("Staker thread sleeps while sync at %f\n", GuessVerificationProgress(Params().TxData(), pwallet->chain().getTip()));
                 if (!SleepStaker(pwallet, 10000))
                     return;
@@ -819,6 +838,7 @@ void PoSMiner(CWallet *pwallet)
 
                 try {
                     BlockAssembler::Options options;
+                    ApplyArgsManOptions(gArgs, options);
                     pblocktemplate = BlockAssembler{pwallet->chain().chainman().ActiveChainstate(), &pwallet->chain().mempool(), options}.CreateNewBlock(GetScriptForDestination(dest), pwallet, &fPoSCancel, &pFees, dest);
                 }
                 catch (const std::runtime_error &e)
@@ -863,7 +883,8 @@ void PoSMiner(CWallet *pwallet)
                 pwallet->WalletLogPrintf("PoSMiner: proof-of-stake block found %s\n", pblock->GetHash().ToString());
                 ProcessBlockFound(pblock, pwallet->chain().chainman());
                 // Rest after successful block
-                uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), pwallet->chain().getTip()->GetMedianTimePast());
+                const int64_t tipMtp = WITH_LOCK(cs_main, const CBlockIndex* tip = pwallet->chain().getTip(); return tip ? tip->GetMedianTimePast() : pblock->GetBlockTime());
+                uint64_t stakerRestTime = MsUntilNextWindow(Params().GetConsensus(), tipMtp);
                 if (!SleepStaker(pwallet, stakerRestTime))
                     return;
                 continue;

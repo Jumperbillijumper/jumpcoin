@@ -89,8 +89,8 @@ public:
         //! Whether or not the internal RNG behaves deterministically (this is
         //! a test-only option).
         bool deterministic_rng{false};
-        //! Whether to reject peers advertising reserved experimental service bits (bits 24-31).
-        bool block_unknown_services{false};
+        //! blackcoin: whether to reject peers advertising reserved experimental service bits (bits 24-31).
+        bool block_unknown_services{DEFAULT_BLOCK_UNKNOWN_SERVICES};
     };
 
     static std::unique_ptr<PeerManager> make(CConnman& connman, AddrMan& addrman,
@@ -164,9 +164,5 @@ public:
     */
     virtual ServiceFlags GetDesirableServiceFlags(ServiceFlags services) const = 0;
 };
-
-// blackcoin: port of Header spam protection by Qtum
-/** Process network block received from a given node */
-bool ProcessNetBlock(const CChainParams& chainparams, const std::shared_ptr<const CBlock> pblock, bool fForceProcessing, bool* fNewBlock, CNode* pfrom, CConnman& connman);
 
 #endif // BITCOIN_NET_PROCESSING_H

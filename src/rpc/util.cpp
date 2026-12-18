@@ -95,7 +95,7 @@ CAmount AmountFromValue(const UniValue& value, int decimals)
 CFeeRate ParseFeeRate(const UniValue& json)
 {
     CAmount val{AmountFromValue(json)};
-    if (val >= COIN) throw JSONRPCError(RPC_INVALID_PARAMETER, "Fee rates larger than or equal to 1BTC/kvB are not accepted");
+    if (val >= COIN) throw JSONRPCError(RPC_INVALID_PARAMETER, "Fee rates larger than or equal to 1BLK/kvB are not accepted");
     return CFeeRate{val};
 }
 
@@ -389,6 +389,8 @@ RPCErrorCode RPCErrorFromPSBTError(PSBTError err)
             return RPC_INVALID_PARAMETER;
         case PSBTError::SIGHASH_MISMATCH:
             return RPC_DESERIALIZATION_ERROR;
+        case PSBTError::WALLET_UNLOCK_STAKING_ONLY:
+            return RPC_WALLET_UNLOCK_NEEDED;
         default: break;
     }
     return RPC_TRANSACTION_ERROR;

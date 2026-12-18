@@ -77,7 +77,8 @@ class SignalInterrupt;
 /** Minimum fee for transactions */
 static const unsigned int MIN_TX_FEE = 10000;
 /** Minimum fee per kB */
-static const unsigned int TX_FEE_PER_KB = 100000;
+static constexpr unsigned int TX_FEE_PER_KB = 100000;
+static_assert(DEFAULT_MIN_RELAY_TX_FEE == TX_FEE_PER_KB, "DEFAULT_MIN_RELAY_TX_FEE must match TX_FEE_PER_KB");
 // blackcoin: probably not needed, no pruning allowed
 /** Block files containing a block-height within MIN_BLOCKS_TO_KEEP of ActiveChain().Tip() will not be pruned. */
 static const unsigned int MIN_BLOCKS_TO_KEEP = 288;
@@ -404,6 +405,7 @@ public:
 
 /** Context-independent validity checks */
 bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensus::Params& consensusParams, Chainstate& chainstate, bool fCheckPOW = true, bool fCheckMerkleRoot = true, bool fCheckSig = true);
+bool CheckCanonicalBlockSignature(const CBlock& block);
 bool CheckCanonicalBlockSignature(const std::shared_ptr<const CBlock>& pblock);
 
 /** Check a block is completely valid from start to finish (only works on top of our current best block) */
@@ -916,6 +918,15 @@ private:
     Chainstate* m_active_chainstate GUARDED_BY(::cs_main) {nullptr};
 
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
+
+    //! Whether an invalid block's chain left the main chain before the last checkpoint. Such a
+    //! chain can never be followed, so it is not counted as the best invalid chain: its work would
+    //! otherwise raise the large-work fork warning for good, since its blocks stay in the index.
+    bool ForksBelowLastCheckpoint(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    //! Update m_best_invalid, dropping chains below the last checkpoint and clearing a stale
+    //! pointer when the latest checkpoint has advanced past the previously recorded chain.
+    void MaybeUpdateBestInvalid(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** The last header for which a headerTip notification was issued. */
     CBlockIndex* m_last_notified_header GUARDED_BY(GetMutex()){nullptr};

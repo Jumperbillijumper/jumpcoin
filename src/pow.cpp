@@ -73,18 +73,7 @@ unsigned int CalculateNextTargetRequired(const CBlockIndex* pindexLast, int64_t 
     // retarget with exponential moving toward target spacing
     const arith_uint256 bnTargetLimit = GetTargetLimit(pindexLast->GetBlockTime(), params, fProofOfStake);
     arith_uint256 bnNew;
-
-    // Special difficulty rule for Testnet4
-    if (params.enforce_BIP94) {
-        // Here we use the first block of the difficulty period. This way
-        // the real difficulty is always preserved in the first block as
-        // it is not allowed to use the min-difficulty exception.
-        int nHeightFirst = pindexLast->nHeight - (params.DifficultyAdjustmentInterval()-1);
-        const CBlockIndex* pindexFirst = pindexLast->GetAncestor(nHeightFirst);
-        bnNew.SetCompact(pindexFirst->nBits);
-    } else {
-        bnNew.SetCompact(pindexLast->nBits);
-    }
+    bnNew.SetCompact(pindexLast->nBits);
 
     int64_t nInterval = params.nTargetTimespan / nTargetSpacing;
     bnNew *= ((nInterval - 1) * nTargetSpacing + nActualSpacing + nActualSpacing);
@@ -100,8 +89,34 @@ unsigned int CalculateNextTargetRequired(const CBlockIndex* pindexLast, int64_t 
 // or decrease beyond the permitted limits.
 bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t height, uint32_t old_nbits, uint32_t new_nbits)
 {
-    // Blackcoin: skip this check as we are using different difficulty adjustment algo
-    return true;
+    if (params.fPoSNoRetargeting) return true;
+    // Skip mixed PoW/PoS eras (also skips testnet/signet/regtest where nLastPOWBlock == 0x7fffffff).
+    if (height <= static_cast<int64_t>(params.nLastPOWBlock) + 1) return true;
+
+    bool fNegative{false}, fOverflow{false};
+    arith_uint256 old_target, new_target;
+    old_target.SetCompact(old_nbits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || old_target == 0) return false;
+    new_target.SetCompact(new_nbits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || new_target == 0) return false;
+
+    const arith_uint256 pos_limit = UintToArith256(params.posLimit);
+    arith_uint256 pos_limit_v2 = UintToArith256(params.posLimitV2);
+    pos_limit_v2.SetCompact(pos_limit_v2.GetCompact());
+    if (new_target > pos_limit) return false;
+
+    // Bound single-block difficulty increases during PRESYNC (blocks forged jumps like 0x03000001):
+    // - When old_target <= posLimitV2 (Protocol V2/V3), consensus guarantees new_target >= 14/16 * old_target (0.875).
+    // - When old_target > posLimitV2 (Protocol V1), allow pre-V1-fix drops (>= old_target / 8) and the
+    //   single V1->V2 transition block (319002) clamping down to posLimitV2.
+    arith_uint256 min_target;
+    if (old_target <= pos_limit_v2) {
+        min_target = old_target - (old_target >> 2); // 0.75 * old_target (safe margin below 0.875)
+    } else {
+        const arith_uint256 eighth = old_target >> 3;
+        min_target = eighth < pos_limit_v2 ? eighth : pos_limit_v2;
+    }
+    return new_target >= min_target;
 }
 
 bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params& params)

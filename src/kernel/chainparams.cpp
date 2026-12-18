@@ -237,8 +237,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_TAPROOT].min_activation_height = 0; // No activation delay
 
-        consensus.nMinimumChainWork = uint256{"00000000000000000000000000000000000000000000008da52e1d2219de5a78"}; // block 2865000
-        consensus.defaultAssumeValid = uint256{"db325f728786683ce330b11ba7bc0a9627fb94ba5a460ec76a09b54720f17486"}; // block 2865000
+        consensus.nMinimumChainWork = uint256{"0000000000000000000000000000000000000000000000a0419a47152bdc7c05"}; // block 3056000
+        consensus.defaultAssumeValid = uint256{"20e22e38f1b1190d0b638b14349b12fb0ce7d7cb4f0b9c88ab4799247a124d2d"}; // block 3056000
 
         consensus.nProtocolV1RetargetingFixedTime = 1395631999;
         consensus.nProtocolV2Time = 1407053625;
@@ -294,10 +294,10 @@ public:
         };
 
         chainTxData = ChainTxData{
-            // Data from RPC: getchaintxstats 40500 ade1c1bd7d6b75cd95b5ec841ffaff24f79ab71c084a3fe8374c2680c72f6b4e
-            .nTime    = 1734469040,
-            .tx_count = 4298002,
-            .dTxRate  = 0.02974604428985235,
+            // Data from RPC: getchaintxstats 40500 20e22e38f1b1190d0b638b14349b12fb0ce7d7cb4f0b9c88ab4799247a124d2d
+            .nTime    = 1796064528,
+            .tx_count = 6308973,
+            .dTxRate  = 0.02976899217969071,
         };
 
         // A vector of p2sh addresses
