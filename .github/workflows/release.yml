@@ -81,12 +81,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential libtool autotools-dev automake pkg-config \
-            bsdmainutils curl git g++-mingw-w64-x86-64-posix zip
+            bsdmainutils curl git g++-mingw-w64-x86-64-posix zip \
+            bison gperf python3
           sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
           sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
 
       - name: Build depends and package Win64 binaries
         run: |
+          chmod +x depends/config.guess depends/config.sub
           make -C depends HOST=x86_64-w64-mingw32 -j"$(nproc)"
           ./autogen.sh
           CONFIG_SITE="$PWD/depends/x86_64-w64-mingw32/share/config.site" ./configure --prefix="$PWD/depends/x86_64-w64-mingw32" --disable-tests
@@ -125,10 +127,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             build-essential libtool autotools-dev automake pkg-config \
-            bsdmainutils curl git g++-aarch64-linux-gnu binutils-aarch64-linux-gnu
+            bsdmainutils curl git g++-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            bison gperf python3
 
       - name: Build depends and package Linux ARM64 binaries
         run: |
+          chmod +x depends/config.guess depends/config.sub
           make -C depends HOST=aarch64-linux-gnu -j"$(nproc)"
           ./autogen.sh
           CONFIG_SITE="$PWD/depends/aarch64-linux-gnu/share/config.site" ./configure --prefix="$PWD/depends/aarch64-linux-gnu" --disable-tests
