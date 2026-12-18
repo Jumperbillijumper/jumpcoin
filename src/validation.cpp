@@ -10,6 +10,8 @@
 
 #include <validation.h>
 
+#include <limits>
+
 #include <arith_uint256.h>
 #include <chain.h>
 #include <checkqueue.h>
@@ -3947,23 +3949,47 @@ std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock&
     return commitment;
 }
 
-bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams)
+bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, std::optional<int> prev_height)
 {
     const arith_uint256 bnMaxPosTarget = std::max(UintToArith256(consensusParams.posLimit), UintToArith256(consensusParams.powLimit));
-    return std::all_of(headers.cbegin(), headers.cend(), [&](const auto& header) {
-        if (header.nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) {
-            if (consensusParams.IsProtocolV2(header.GetBlockTime()) &&
-                (header.GetBlockTime() & consensusParams.nStakeTimestampMask) != 0) {
-                return false;
-            }
-            bool fNegative{false};
-            bool fOverflow{false};
-            arith_uint256 bnTarget;
-            bnTarget.SetCompact(header.nBits, &fNegative, &fOverflow);
-            return !fNegative && !fOverflow && bnTarget != 0 && bnTarget <= bnMaxPosTarget;
+    auto is_valid_pos_header = [&](const CBlockHeader& header) {
+        if (consensusParams.IsProtocolV2(header.GetBlockTime()) &&
+            (header.GetBlockTime() & consensusParams.nStakeTimestampMask) != 0) {
+            return false;
         }
-        return CheckProofOfWork(header.GetPoWHash(), header.nBits, consensusParams);
-    });
+        bool fNegative{false};
+        bool fOverflow{false};
+        arith_uint256 bnTarget;
+        bnTarget.SetCompact(header.nBits, &fNegative, &fOverflow);
+        return !fNegative && !fOverflow && bnTarget != 0 && bnTarget <= bnMaxPosTarget;
+    };
+    for (size_t i = 0; i < headers.size(); ++i) {
+        const auto& header = headers[i];
+        if (header.nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) {
+            if (!is_valid_pos_header(header)) return false;
+            continue;
+        }
+        if (prev_height.has_value()) {
+            const int64_t height = static_cast<int64_t>(*prev_height) + 1 + static_cast<int64_t>(i);
+            if (height > consensusParams.nLastPOWBlock) {
+                if (!is_valid_pos_header(header)) return false;
+            } else {
+                if (!CheckProofOfWork(header.GetPoWHash(), header.nBits, consensusParams)) return false;
+            }
+            continue;
+        }
+        if (CheckProofOfWork(header.GetPoWHash(), header.nBits, consensusParams)) {
+            continue;
+        }
+        // Jumpcoin 80-byte wire headers omit nFlags; allow valid PoS headers during unconnecting presync when PoS is enabled
+        if (consensusParams.nLastPOWBlock < std::numeric_limits<int>::max() &&
+            consensusParams.IsProtocolV2(header.GetBlockTime()) &&
+            is_valid_pos_header(header)) {
+            continue;
+        }
+        return false;
+    }
+    return true;
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)

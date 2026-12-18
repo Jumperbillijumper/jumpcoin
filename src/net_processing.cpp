@@ -1908,9 +1908,9 @@ bool PeerManagerImpl::ProcessNetBlock(const std::shared_ptr<const CBlock> pblock
             via_compact_block = !it->second.second;
         }
 
-        // Check that header nFlags matches the block's PoS/PoW transaction structure
+        // Jumpcoin 80-byte wire blocks omit nFlags (0 on wire); only enforce mismatch when nFlags is explicitly set
         const bool header_claims_pos = (pblock->nFlags & CBlockIndex::BLOCK_PROOF_OF_STAKE) != 0;
-        if (header_claims_pos != pblock->IsProofOfStake()) {
+        if (pblock->nFlags != 0 && header_claims_pos != pblock->IsProofOfStake()) {
             if (peer && !via_compact_block) Misbehaving(*peer, "Block nFlags mismatch with PoS/PoW transaction structure");
             LogError("%s: block nFlags PoS marker mismatch\n", __func__);
             return false;
@@ -3043,15 +3043,23 @@ void PeerManagerImpl::SendBlockTransactions(CNode& pfrom, Peer& peer, const CBlo
 
 bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, Peer& peer)
 {
-    // Do these headers have proof-of-work matching what's claimed?
-    if (!HasValidProofOfWork(headers, consensusParams)) {
-        Misbehaving(peer, "header with invalid proof of work");
+    // Are these headers connected to each other? (Checked first so height arithmetic is contiguous)
+    if (!CheckHeadersAreContinuous(headers)) {
+        Misbehaving(peer, "non-continuous headers sequence");
         return false;
     }
 
-    // Are these headers connected to each other?
-    if (!CheckHeadersAreContinuous(headers)) {
-        Misbehaving(peer, "non-continuous headers sequence");
+    std::optional<int> prev_height;
+    if (!headers.empty()) {
+        LOCK(cs_main);
+        if (const CBlockIndex* pindex = m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock)) {
+            prev_height = pindex->nHeight;
+        }
+    }
+
+    // Do these headers have proof-of-work (or PoS rules for Jumpcoin 80-byte wire headers) matching what's claimed?
+    if (!HasValidProofOfWork(headers, consensusParams, prev_height)) {
+        Misbehaving(peer, "header with invalid proof of work");
         return false;
     }
     return true;
