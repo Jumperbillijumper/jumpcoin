@@ -1600,8 +1600,8 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptPackage(const Package& package, 
             if (txresult.m_result_type == MempoolAcceptResult::ResultType::VALID && !m_pool.exists(GenTxid::Wtxid(wtxid))) {
                 package_state_final.Invalid(PackageValidationResult::PCKG_TX, "transaction failed");
                 TxValidationState mempool_full_state;
-                mempool_full_state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "mempool full");
-                results_final.emplace(wtxid, MempoolAcceptResult::Failure(mempool_full_state));
+                mempool_full_state.Invalid(TxValidationResult::TX_RECONSIDERABLE, "mempool full");
+                results_final.emplace(wtxid, MempoolAcceptResult::FeeFailure(mempool_full_state, txresult.m_effective_feerate.value(), txresult.m_wtxids_fee_calculations.value()));
             } else {
                 results_final.emplace(wtxid, txresult);
             }
@@ -2417,14 +2417,8 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         {
             if (tx.IsCoinStake()) {
                 nActualStakeReward = tx.GetValueOut()-view.GetValueIn(tx);
-            } else if (!params.GetConsensus().IsProtocolV3_2(block.GetBlockTime())) {
-                const CAmount extra_fee = view.GetValueIn(tx) - tx.GetValueOut();
-                if (!MoneyRange(extra_fee) || extra_fee > MAX_MONEY - nFees) {
-                    LogPrintf("ERROR: %s: accumulated fee in the block out of range.\n", __func__);
-                    return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-txns-accumulated-fee-outofrange");
-                }
-                nFees += extra_fee;
             }
+            // Jumpcoin: fees are already accumulated once via Consensus::CheckTxInputs() above.
 
             std::vector<CScriptCheck> vChecks;
             bool fCacheResults = fJustCheck; /* Don't cache results if we're actually connecting blocks (still consult the cache, though) */
@@ -2487,9 +2481,9 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         }
     }
 
-    // Protocol V3.2: block-level conservation-of-money invariant (independent of nFees / IsCoinStake).
-    // Net new coins created across the entire block can never exceed the block subsidy.
-    if (params.GetConsensus().IsProtocolV3_2(block.GetBlockTime())) {
+    // Jumpcoin: block-level conservation-of-money invariant enforced immediately (independent of nFees / IsCoinStake).
+    // Net new coins created across the entire block can never exceed the block subsidy (plus PoW fees pre-V3.2 if applicable).
+    if (block.IsProofOfWork() || params.GetConsensus().IsProtocolV3(block.GetBlockTime())) {
         const CAmount subsidy = GetBlockSubsidy(pindex->nHeight, params.GetConsensus(), block.IsProofOfStake());
         if (total_block_out > total_block_in + arith_uint256(static_cast<uint64_t>(subsidy))) {
             LogPrintf("ERROR: ConnectBlock(): block net emission exceeds subsidy\n");
@@ -3924,6 +3918,10 @@ void ChainstateManager::UpdateUncommittedBlockStructures(CBlock& block, const CB
 
 std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock& block, const CBlockIndex* pindexPrev) const
 {
+    // Jumpcoin: do not emit witness commitments while SegWit is inactive (keeps PoS coinbase vout.size()==1 for 13.2.x peers)
+    if (!DeploymentActiveAfter(pindexPrev, *this, Consensus::DEPLOYMENT_SEGWIT)) {
+        return {};
+    }
     std::vector<unsigned char> commitment;
     int commitpos = GetWitnessCommitmentIndex(block);
     std::vector<unsigned char> ret(32, 0x00);
