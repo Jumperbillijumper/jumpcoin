@@ -53,7 +53,7 @@ jobs:
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
 
       - name: Upload Linux x86_64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux-x86_64
           path: dist/*.tar.gz
@@ -99,7 +99,7 @@ jobs:
           (cd dist && zip -r "${PKG}.zip" "${PKG}")
 
       - name: Upload Win64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-win64
           path: dist/*.zip
@@ -143,7 +143,7 @@ jobs:
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
 
       - name: Upload Linux ARM64 artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-linux-aarch64
           path: dist/*.tar.gz
