@@ -20,6 +20,8 @@
 
 #include <univalue.h>
 
+#include <set>
+
 using node::BlockAssembler;
 using node::NodeContext;
 
@@ -274,16 +276,45 @@ RPCHelpMan checkkernel()
     std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
     if (!pwallet) return NullUniValue;
 
+    if (!request.params[0].isArray()) {
+        throw JSONRPCError(RPC_TYPE_ERROR, "Invalid parameter, inputs must be an array");
+    }
+    const UniValue& inputs = request.params[0].get_array();
+    bool fCreateBlockTemplate = (request.params.size() > 1 && !request.params[1].isNull()) ? request.params[1].get_bool() : false;
+
+    std::vector<COutPoint> parsed_inputs;
+    parsed_inputs.reserve(inputs.size());
+    std::set<COutPoint> seen_inputs;
+    for (unsigned int idx = 0; idx < inputs.size(); idx++) {
+        if (!inputs[idx].isObject()) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, input entry must be an object");
+        }
+        const UniValue& o = inputs[idx].get_obj();
+
+        const UniValue& txid_v = o.find_value("txid");
+        if (!txid_v.isStr())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, missing txid key");
+        const Txid txid = Txid::FromUint256(ParseHashV(txid_v, "txid"));
+
+        const UniValue& vout_v = o.find_value("vout");
+        if (!vout_v.isNum())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, missing vout key");
+        int nOutput = vout_v.getInt<int>();
+        if (nOutput < 0)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, vout must be non-negative");
+
+        COutPoint outpoint(txid, static_cast<uint32_t>(nOutput));
+        if (seen_inputs.insert(outpoint).second) {
+            parsed_inputs.emplace_back(std::move(outpoint));
+        }
+    }
+
     const CTxMemPool& mempool = pwallet->chain().mempool();
     ChainstateManager& chainman = pwallet->chain().chainman();
-    // Acquire cs_wallet before cs_main to match Bitcoin Core / PoSMiner lock order
-    // and guard pwallet->stakeCache access throughout checkkernel.
+    // Acquire cs_wallet before cs_main to match Bitcoin Core / PoSMiner lock order.
     LOCK2(pwallet->cs_wallet, cs_main);
     const CChain& active_chain = chainman.ActiveChain();
     Chainstate& active_chainstate = chainman.ActiveChainstate();
-
-    UniValue inputs = request.params[0].get_array();
-    bool fCreateBlockTemplate = (request.params.size() > 1 && !request.params[1].isNull()) ? request.params[1].get_bool() : false;
 
     if (!Params().IsTestChain()) {
         if (pwallet->chain().getNodeCount(ConnectionDirection::Both) == 0) {
@@ -301,26 +332,6 @@ RPCHelpMan checkkernel()
     int64_t nTime = GetAdjustedTimeSeconds();
     nTime &= ~Params().GetConsensus().nStakeTimestampMask;
 
-    std::vector<COutPoint> parsed_inputs;
-    parsed_inputs.reserve(inputs.size());
-    for (unsigned int idx = 0; idx < inputs.size(); idx++) {
-        const UniValue& o = inputs[idx].get_obj();
-
-        const UniValue& txid_v = o.find_value("txid");
-        if (!txid_v.isStr())
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, missing txid key");
-        const Txid txid = Txid::FromUint256(ParseHashV(txid_v, "txid"));
-
-        const UniValue& vout_v = o.find_value("vout");
-        if (!vout_v.isNum())
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, missing vout key");
-        int nOutput = vout_v.getInt<int>();
-        if (nOutput < 0)
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, vout must be positive");
-
-        parsed_inputs.emplace_back(txid, static_cast<uint32_t>(nOutput));
-    }
-
     // blackcoin: match CreateNewBlock() MTP guard so checkkernel never reports a
     // kernel timestamp that ContextualCheckBlockHeader() would reject as time-too-old.
     if (nTime <= pindexPrev->GetMedianTimePast()) {
@@ -329,25 +340,12 @@ RPCHelpMan checkkernel()
         return result;
     }
 
-    constexpr size_t MAX_STAKE_CACHE_ENTRIES = 10000;
-    bool fStakeCache = gArgs.GetBoolArg("-stakecache", node::DEFAULT_STAKE_CACHE);
-    if (fStakeCache) {
-        if (pwallet->stakeCache.size() >= MAX_STAKE_CACHE_ENTRIES) {
-            pwallet->stakeCache.clear();
-        }
-        for (const COutPoint& cInput : parsed_inputs) {
-            if (pwallet->stakeCache.size() >= MAX_STAKE_CACHE_ENTRIES) break;
-            CacheKernel(pwallet->stakeCache, cInput, pindexPrev, active_chainstate.CoinsTip());
-        }
-    } // blackcoin: stakecache
-
     for (const COutPoint& cInput : parsed_inputs) {
-        if (fStakeCache ? CheckKernel(pindexPrev, nBits, nTime, cInput, active_chainstate.CoinsTip(), pwallet->stakeCache)
-                        : CheckKernel(pindexPrev, nBits, nTime, cInput, active_chainstate.CoinsTip()))
+        if (CheckKernel(pindexPrev, nBits, nTime, cInput, active_chainstate.CoinsTip()))
         {
             kernel = cInput;
             break;
-        } // blackcoin: stakecache
+        }
     }
 
     UniValue result(UniValue::VOBJ);
@@ -368,6 +366,7 @@ RPCHelpMan checkkernel()
     bool fPoSCancel = false;
     int64_t nFees;
     BlockAssembler::Options options;
+    node::ApplyArgsManOptions(gArgs, options);
     // blackcoin: CreateNewBlock() with pwallet == nullptr and pos_block_time set builds a
     // PoS-shaped template (PoS nBits, empty coinbase, masked nTime, BLOCK_PROOF_OF_STAKE,
     // and +12,000 weight reserve for the external coinstake). Skip TestBlockValidity because
