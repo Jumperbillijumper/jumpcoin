@@ -6208,8 +6208,11 @@ void PeerManagerImpl::MaybeSendFeefilter(CNode& pto, Peer& peer, std::chrono::mi
     // transactions to us, regardless of feefilter state.
     if (pto.IsBlockOnlyConn()) return;
 
-    // Blackcoin: feefilter can never be lower than TX_FEE_PER_KB
-    CAmount currentFilter = std::max<CAmount>(m_mempool.m_opts.min_relay_feerate.GetFeePerK(), TX_FEE_PER_KB);
+    CAmount currentFilter = m_mempool.m_opts.min_relay_feerate.GetFeePerK();
+    // Blackcoin: feefilter can never be lower than TX_FEE_PER_KB once Protocol V3.1 is active
+    if (m_chainparams.GetConsensus().IsProtocolV3_1(GetAdjustedTimeSeconds())) {
+        currentFilter = std::max<CAmount>(currentFilter, TX_FEE_PER_KB);
+    }
 
     if (m_chainman.IsInitialBlockDownload()) {
         // Received tx-inv messages are discarded when the active
