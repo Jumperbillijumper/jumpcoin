@@ -162,6 +162,7 @@ public:
         vSeeds.emplace_back("seed6.jumpcoin.net");
         vSeeds.emplace_back("seed7.jumpcoin.net");
         vSeeds.emplace_back("seed8.jumpcoin.net");
+        vSeeds.emplace_back("jump.roalkege.de"); // DNS seeder that crawls the network, run by Roalkege
 
         base58Prefixes[PUBKEY_ADDRESS] = std::vector<unsigned char>(1,43);
         base58Prefixes[SCRIPT_ADDRESS] = std::vector<unsigned char>(1,44);
