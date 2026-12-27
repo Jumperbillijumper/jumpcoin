@@ -3,6 +3,8 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <config/bitcoin-config.h> // IWYU pragma: keep
+
 #include <wallet/load.h>
 
 #include <common/args.h>
@@ -95,6 +97,15 @@ bool VerifyWallets(WalletContext& context)
             if (status == DatabaseStatus::FAILED_NOT_FOUND) {
                 chain.initWarning(Untranslated(strprintf("Skipping -wallet path that doesn't exist. %s", error_string.original)));
             } else {
+#ifndef USE_BDB
+                if (IsBDBFile(BDBDataFile(path))) {
+                    // Jumpcoin: releases are built without BDB, so a "wallet=" line kept from 13.2 ends up here.
+                    error_string = strprintf(_("Wallet \"%s\" was created by an older version and must be migrated before it can be used. "
+                                               "Your coins are not lost. Remove this wallet from the -wallet option or from \"wallet=\" in the "
+                                               "configuration file, start again, and then migrate it with File > Migrate Wallet or the migratewallet RPC."),
+                                             wallet_file);
+                }
+#endif
                 chain.initError(error_string);
                 return false;
             }

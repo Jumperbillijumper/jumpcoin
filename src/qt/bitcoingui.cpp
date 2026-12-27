@@ -499,11 +499,7 @@ void BitcoinGUI::createActions()
                 name.replace(QChar('&'), QString("&&"));
                 QAction* action = m_migrate_wallet_menu->addAction(name);
 
-                connect(action, &QAction::triggered, [this, wallet_name] {
-                    auto activity = new MigrateWalletActivity(m_wallet_controller, this);
-                    connect(activity, &MigrateWalletActivity::migrated, this, &BitcoinGUI::setCurrentWallet);
-                    activity->migrate(wallet_name);
-                });
+                connect(action, &QAction::triggered, [this, wallet_name] { migrateWallet(wallet_name); });
             }
             if (m_migrate_wallet_menu->isEmpty()) {
                 QAction* action = m_migrate_wallet_menu->addAction(tr("No wallets available"));
@@ -755,7 +751,48 @@ void BitcoinGUI::setWalletController(WalletController* wallet_controller, bool s
     });
 
     auto activity = new LoadWalletsActivity(m_wallet_controller, this);
+    connect(activity, &LoadWalletsActivity::finished, this, &BitcoinGUI::offerLegacyWalletMigration, Qt::QueuedConnection);
     activity->load(show_loading_minimized);
+}
+
+void BitcoinGUI::migrateWallet(const std::string& wallet_name)
+{
+    auto activity = new MigrateWalletActivity(m_wallet_controller, this);
+    connect(activity, &MigrateWalletActivity::migrated, this, &BitcoinGUI::setCurrentWallet);
+    activity->migrate(wallet_name);
+}
+
+void BitcoinGUI::offerLegacyWalletMigration()
+{
+    if (!m_wallet_controller) return;
+
+    // Without this, a wallet.dat from 13.2 is silently skipped and the coins appear to be gone.
+    // Only the default wallet is offered directly. Other legacy files may just be old backups,
+    // so they are only mentioned when no wallet is open at all.
+    bool default_is_legacy{false};
+    bool other_is_legacy{false};
+    for (const auto& [wallet_name, info] : m_wallet_controller->listWalletDir()) {
+        const auto& [loaded, format] = info;
+        if (loaded || format != "bdb") continue;
+        (wallet_name.empty() ? default_is_legacy : other_is_legacy) = true;
+    }
+
+    if (default_is_legacy) {
+        QMessageBox box(QMessageBox::Question, tr("Old wallet found"),
+                        tr("A wallet from an older version was found. It has to be migrated before you can use it with this version."),
+                        QMessageBox::Yes | QMessageBox::No, this);
+        box.setInformativeText(tr("Your coins are not lost. Please copy your wallet.dat to a safe place before you continue. "
+                                  "After the migration, older versions can no longer open the wallet.\n\n"
+                                  "While the block chain is still being synchronized or reindexed, the balance may be incomplete.\n\n"
+                                  "Do you want to migrate the wallet now? You can also do this later with File > Migrate Wallet."));
+        box.setDefaultButton(QMessageBox::No);
+        // The controller may be gone if the application was shut down while the question was open
+        if (box.exec() == QMessageBox::Yes && m_wallet_controller) migrateWallet("");
+    } else if (other_is_legacy && m_wallet_controller->getOpenWallets().empty()) {
+        QMessageBox::information(this, tr("Old wallet found"),
+                                 tr("Wallets from an older version were found. Your coins are not lost, but these wallets have to be migrated before you can use them. "
+                                    "Please back them up, then choose File > Migrate Wallet."));
+    }
 }
 
 WalletController* BitcoinGUI::getWalletController()
