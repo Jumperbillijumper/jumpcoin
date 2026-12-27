@@ -60,7 +60,7 @@ util::Result<void> ApplyArgsManOptions(const ArgsManager& argsman, const CChainP
 
     if (argsman.IsArgSet("-minrelaytxfee")) {
         if (std::optional<CAmount> min_relay_feerate = ParseMoney(argsman.GetArg("-minrelaytxfee", ""))) {
-            // Blackcoin: -minrelaytxfee cannot be lower than the protocol minimum fee (DEFAULT_MIN_RELAY_TX_FEE == TX_FEE_PER_KB)
+            // Blackcoin: -minrelaytxfee cannot be lower than the protocol minimum fee (DEFAULT_MIN_RELAY_TX_FEE)
             if (min_relay_feerate.value() < static_cast<CAmount>(DEFAULT_MIN_RELAY_TX_FEE)) {
                 LogPrintf("Increasing minrelaytxfee to %s to match minimum required fee\n", CFeeRate{DEFAULT_MIN_RELAY_TX_FEE}.ToString());
                 mempool_opts.min_relay_feerate = CFeeRate{DEFAULT_MIN_RELAY_TX_FEE};

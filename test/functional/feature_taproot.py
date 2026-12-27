@@ -639,7 +639,7 @@ SIG_POP_BYTE = {"failure": {"sign": byte_popper(default_sign)}}
 SINGLE_SIG = {"inputs": [getter("sign")]}
 SIG_ADD_ZERO = {"failure": {"sign": zero_appender(default_sign)}}
 
-# blackcoin: DUST_RELAY_TX_FEE and DEFAULT_MIN_RELAY_TX_FEE are 100000 sat/kvB (100 sat/vB)
+# jumpcoin: DUST_RELAY_TX_FEE is 30000 sat/kvB, DEFAULT_MIN_RELAY_TX_FEE is 10000 sat/kvB
 DUST_LIMIT = 20000
 MIN_FEE = 10000000
 
