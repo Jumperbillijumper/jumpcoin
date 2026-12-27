@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag name (e.g. v28.4.1)"
+        description: "Release tag name (e.g. v28.4.2)"
         required: false
         default: "v28.4.2"
 
@@ -18,44 +18,71 @@ jobs:
   build:
     name: Build (${{ matrix.target }})
     runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
     env:
       SDK_URL: https://bitcoincore.org/depends-sources/sdks
+      DEBIAN_FRONTEND: noninteractive
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-linux-gnu
             host: x86_64-pc-linux-gnu
-            packages: "g++ binutils"
-            config_opts: "--enable-sse2 LDFLAGS=-static-libstdc++"
+            image: "ubuntu:20.04"
+            cache_tag: "focal"
+            use_gcc11_ppa: true
+            max_glibc: "2.31"
+            packages: "binutils"
+            config_opts: '--enable-sse2 LDFLAGS="-static-libstdc++ -static-libgcc"'
             goal: "install-strip"
             pkg_format: "tar.gz"
           - target: aarch64-linux-gnu
             host: aarch64-linux-gnu
-            packages: "g++-aarch64-linux-gnu binutils-aarch64-linux-gnu"
-            config_opts: "LDFLAGS=-static-libstdc++"
+            image: "ubuntu:22.04"
+            cache_tag: "jammy"
+            use_gcc11_ppa: false
+            max_glibc: "2.35"
+            packages: "g++ g++-aarch64-linux-gnu binutils-aarch64-linux-gnu"
+            config_opts: 'LDFLAGS="-static-libstdc++ -static-libgcc"'
             goal: "install-strip"
             pkg_format: "tar.gz"
           - target: arm-linux-gnueabihf
             host: arm-linux-gnueabihf
-            packages: "g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf"
-            config_opts: "LDFLAGS=-static-libstdc++"
+            image: "ubuntu:22.04"
+            cache_tag: "jammy"
+            use_gcc11_ppa: false
+            max_glibc: "2.35"
+            packages: "g++ g++-arm-linux-gnueabihf binutils-arm-linux-gnueabihf"
+            config_opts: 'LDFLAGS="-static-libstdc++ -static-libgcc"'
             goal: "install-strip"
             pkg_format: "tar.gz"
           - target: riscv64-linux-gnu
             host: riscv64-linux-gnu
-            packages: "g++-riscv64-linux-gnu binutils-riscv64-linux-gnu"
-            config_opts: "LDFLAGS=-static-libstdc++"
+            image: "ubuntu:22.04"
+            cache_tag: "jammy"
+            use_gcc11_ppa: false
+            max_glibc: "2.35"
+            packages: "g++ g++-riscv64-linux-gnu binutils-riscv64-linux-gnu"
+            config_opts: 'LDFLAGS="-static-libstdc++ -static-libgcc"'
             goal: "install-strip"
             pkg_format: "tar.gz"
           - target: x86_64-w64-mingw32
             host: x86_64-w64-mingw32
+            image: "ubuntu:24.04"
+            cache_tag: "noble"
+            use_gcc11_ppa: false
+            max_glibc: ""
             packages: "nsis g++-mingw-w64-x86-64-posix zip"
             config_opts: "--enable-sse2 LDFLAGS=-static-libgcc"
             goal: "install-strip deploy"
             pkg_format: "zip"
           - target: arm64-apple-darwin
             host: arm64-apple-darwin
+            image: "ubuntu:24.04"
+            cache_tag: "noble"
+            use_gcc11_ppa: false
+            max_glibc: ""
             packages: "clang lld llvm g++ zip"
             config_opts: ""
             goal: "install-strip deploy"
@@ -63,6 +90,10 @@ jobs:
             pkg_format: "zip"
           - target: x86_64-apple-darwin
             host: x86_64-apple-darwin
+            image: "ubuntu:24.04"
+            cache_tag: "noble"
+            use_gcc11_ppa: false
+            max_glibc: ""
             packages: "clang lld llvm g++ zip"
             config_opts: "--enable-sse2"
             goal: "install-strip deploy"
@@ -86,15 +117,22 @@ jobs:
 
       - name: Install dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            build-essential libtool autotools-dev automake pkg-config \
-            bsdmainutils cmake curl git make patch python3 xz-utils bison gperf \
-            ${{ matrix.packages }}
-          if [ "${{ matrix.host }}" = "x86_64-w64-mingw32" ]; then
-            sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
-            sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          apt-get update
+          apt-get install -y             ca-certificates build-essential libtool autotools-dev automake pkg-config             bsdmainutils cmake curl git make patch python3 xz-utils bison gperf             ${{ matrix.packages }}
+          if [ "${{ matrix.use_gcc11_ppa }}" = "true" ]; then
+            apt-get install -y software-properties-common gnupg
+            add-apt-repository -y ppa:ubuntu-toolchain-r/test
+            apt-get update
+            apt-get install -y gcc-11 g++-11
+            update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-11 100               --slave /usr/bin/g++ g++ /usr/bin/g++-11               --slave /usr/bin/gcc-ar gcc-ar /usr/bin/gcc-ar-11               --slave /usr/bin/gcc-nm gcc-nm /usr/bin/gcc-nm-11               --slave /usr/bin/gcc-ranlib gcc-ranlib /usr/bin/gcc-ranlib-11
+            update-alternatives --set gcc /usr/bin/gcc-11
           fi
+          if [ "${{ matrix.host }}" = "x86_64-w64-mingw32" ]; then
+            update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+            update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+          fi
+          gcc --version | head -n 1
+          ldd --version | head -n 1
 
       - name: macOS SDK cache
         if: matrix.sdk != ''
@@ -108,8 +146,7 @@ jobs:
         run: |
           mkdir -p ./depends/sdk-sources ./depends/SDKs
           if [ ! -f "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz" ]; then
-            curl --location --fail "$SDK_URL/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz" \
-              -o "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz"
+            curl --location --fail "$SDK_URL/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz"               -o "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz"
           fi
           tar -C depends/SDKs -xzf "depends/sdk-sources/Xcode-${{ matrix.sdk }}-extracted-SDK-with-libcxx-headers.tar.gz"
 
@@ -117,7 +154,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ./depends/built
-          key: ${{ matrix.target }}-depends-${{ hashFiles('depends/packages/*', 'depends/hosts/*') }}
+          key: ${{ matrix.target }}-${{ matrix.cache_tag }}-depends-${{ hashFiles('depends/packages/*', 'depends/hosts/*') }}
 
       - name: Build depends
         run: |
@@ -126,6 +163,7 @@ jobs:
 
       - name: Configure and build Jumpcoin
         run: |
+          git config --global --add safe.directory "$PWD"
           ./autogen.sh
           CONFIG_SITE="$PWD/depends/${{ matrix.host }}/share/config.site" ./configure \
             --prefix="$PWD/depends/${{ matrix.host }}" \
@@ -134,6 +172,20 @@ jobs:
           for goal in ${{ matrix.goal }}; do
             make -j"$(nproc)" "$goal" || { echo "Build failure. Verbose retry:"; make "$goal" V=1; false; }
           done
+
+      - name: Verify Linux GLIBC compatibility
+        if: matrix.max_glibc != ''
+        run: |
+          BIN="depends/${{ matrix.host }}/bin/jumpcoind"
+          MAX_VER=$(strings "$BIN" | grep -oE '^GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?$' | sed 's/^GLIBC_//' | sort -V | tail -n 1)
+          echo "jumpcoind max GLIBC symbol version: ${MAX_VER} (limit: ${{ matrix.max_glibc }})"
+          if [ -n "$MAX_VER" ]; then
+            HIGHEST=$(printf '%s\n%s\n' "${{ matrix.max_glibc }}" "$MAX_VER" | sort -V | tail -n 1)
+            if [ "$HIGHEST" != "${{ matrix.max_glibc }}" ]; then
+              echo "ERROR: jumpcoind requires GLIBC_${MAX_VER}, exceeding limit GLIBC_${{ matrix.max_glibc }}"
+              exit 1
+            fi
+          fi
 
       - name: Package release archive
         run: |
