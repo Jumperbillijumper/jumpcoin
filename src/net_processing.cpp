@@ -3512,7 +3512,10 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     // If headers connect, assume that this is in response to any outstanding getheaders
     // request we may have sent, and clear out the time of our last request. Non-connecting
     // headers cannot be a response to a getheaders request.
-    peer.m_last_getheaders_timestamp = {};
+    // If a low-work headers sync is still in progress, the next getheaders request
+    // was already sent above and is in flight. Keep its timestamp, or a new block
+    // inv would trigger a second request whose response aborts the sync.
+    if (!have_headers_sync) peer.m_last_getheaders_timestamp = {};
 
     // If the headers we received are already in memory and an ancestor of
     // m_best_header or our tip, skip anti-DoS checks. These headers will not
