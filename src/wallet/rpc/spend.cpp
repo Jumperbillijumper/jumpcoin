@@ -371,7 +371,7 @@ RPCHelpMan optimizeutxoset()
     CTxDestination dest = DecodeDestination(address);
 
     if (!IsValidDestination(dest)) {
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, std::string("Invalid Blackcoin address: ") + address);
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, std::string("Invalid Jumpcoin address: ") + address);
     }
 
     // blackcoin: reject address types that CreateCoinStake() cannot use as PoS kernels
@@ -393,7 +393,7 @@ RPCHelpMan optimizeutxoset()
         fromAddress = DecodeDestination(request.params[3].get_str());
 
         if (!IsValidDestination(fromAddress)) {
-            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, std::string("Invalid Blackcoin address: ") + request.params[3].get_str());
+            throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, std::string("Invalid Jumpcoin address: ") + request.params[3].get_str());
         }
 
         std::vector<COutput> vAvailableCoins = AvailableCoins(*pwallet, &coin_control).All();
