@@ -26,6 +26,7 @@
 #endif
 
 #include <memory>
+#include <string>
 
 class NetworkStyle;
 class Notificator;
@@ -252,6 +253,10 @@ public Q_SLOTS:
 #ifdef ENABLE_WALLET
     void setCurrentWallet(WalletModel* wallet_model);
     void setCurrentWalletBySelectorIndex(int index);
+    /** Migrate a legacy wallet and select it afterwards */
+    void migrateWallet(const std::string& wallet_name);
+    /** After startup, tell the user about a legacy wallet that could not be loaded and offer to migrate it */
+    void offerLegacyWalletMigration();
     /** Set the UI status indicators based on the currently selected wallet.
     */
     void updateWalletStatus();

@@ -14,6 +14,7 @@
 #include <init.h>
 #include <interfaces/chain.h>
 #include <interfaces/init.h>
+#include <interfaces/wallet.h>
 #include <kernel/context.h>
 #include <node/context.h>
 #include <node/interface_ui.h>
@@ -31,6 +32,8 @@
 #include <any>
 #include <functional>
 #include <optional>
+#include <set>
+#include <string>
 
 using node::NodeContext;
 
@@ -152,6 +155,22 @@ static bool ProcessInitCommands(ArgsManager& args)
     return false;
 }
 
+/** Legacy wallets are silently skipped at startup, which looks like lost coins. The GUI offers to migrate them instead. */
+static void WarnAboutLegacyWallets(NodeContext& node)
+{
+    if (!node.wallet_loader) return;
+    std::set<std::string> loaded;
+    for (const auto& wallet : node.wallet_loader->getWallets()) {
+        loaded.insert(wallet->getWalletName());
+    }
+    for (const auto& [name, format] : node.wallet_loader->listWalletDir()) {
+        if (format != "bdb" || loaded.count(name)) continue;
+        InitWarning(strprintf(_("Wallet \"%s\" was created by an older version and is not loaded. Your coins are not lost. "
+                                "Back up the wallet file, then run the migratewallet RPC with wallet name \"%s\" to use it with this version."),
+                              name, name));
+    }
+}
+
 static bool AppInit(NodeContext& node)
 {
     bool fRet = false;
@@ -228,6 +247,7 @@ static bool AppInit(NodeContext& node)
             return false;
         }
         fRet = AppInitInterfaces(node) && AppInitMain(node);
+        if (fRet) WarnAboutLegacyWallets(node);
     }
     catch (const std::exception& e) {
         PrintExceptionContinue(&e, "AppInit()");
