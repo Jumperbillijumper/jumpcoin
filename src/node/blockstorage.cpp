@@ -39,8 +39,11 @@
 #include <wallet/wallet.h>
 #endif
 
+#include <algorithm>
 #include <map>
 #include <ranges>
+#include <stdexcept>
+#include <string>
 #include <unordered_map>
 
 namespace kernel {
@@ -1005,13 +1008,51 @@ static auto InitBlocksdirXorKey(const BlockManager::Options& opts)
     return std::vector<std::byte>{xor_key.begin(), xor_key.end()};
 }
 
+/**
+ * Jumpcoin: the v28 betas and release candidates stored blocks as blk?????.dat. Rename these files to
+ * jump?????.dat, the name used by 13.2 and by this version, so that the blocks are not downloaded again.
+ *
+ * Existing files are never overwritten: if any target exists, nothing is renamed and an exception is
+ * thrown. An interrupted run leaves no such overlap and is completed on the next start.
+ */
+static void RenameBetaBlockFiles(const fs::path& blocks_dir)
+{
+    std::map<std::string, std::string> renames;
+    for (const auto& entry : fs::directory_iterator{blocks_dir}) {
+        const std::string name{fs::PathToString(entry.path().filename())};
+        if (name.size() != 12 || !name.starts_with("blk") || !name.ends_with(".dat")) continue;
+        const std::string number{name.substr(3, 5)};
+        if (!std::all_of(number.begin(), number.end(), IsDigit) || !entry.is_regular_file()) continue;
+        renames.emplace(name, "jump" + number + ".dat");
+    }
+    if (renames.empty()) return;
+
+    for (const auto& [from, to] : renames) {
+        if (fs::exists(blocks_dir / fs::PathFromString(to))) {
+            throw std::runtime_error{strprintf(
+                "Cannot rename block file %s to %s in %s, because both files exist. The jump*.dat files are probably "
+                "left over from version 13.2. Move all jump*.dat files to another directory and start again.",
+                from, to, fs::PathToString(blocks_dir))};
+        }
+    }
+
+    LogInfo("Renaming %u block files from blk*.dat to jump*.dat in %s\n", renames.size(), fs::PathToString(blocks_dir));
+    for (const auto& [from, to] : renames) {
+        fs::rename(blocks_dir / fs::PathFromString(from), blocks_dir / fs::PathFromString(to));
+    }
+}
+
 BlockManager::BlockManager(const util::SignalInterrupt& interrupt, Options opts)
     : m_prune_mode{opts.prune_target > 0},
       m_xor_key{InitBlocksdirXorKey(opts)},
       m_opts{std::move(opts)},
-      m_block_file_seq{FlatFileSeq{m_opts.blocks_dir, "blk", m_opts.fast_prune ? 0x4000 /* 16kB */ : BLOCKFILE_CHUNK_SIZE}},
+      // Jumpcoin: keep the 13.2 file name, so that -reindex finds the existing blocks after an upgrade
+      m_block_file_seq{FlatFileSeq{m_opts.blocks_dir, "jump", m_opts.fast_prune ? 0x4000 /* 16kB */ : BLOCKFILE_CHUNK_SIZE}},
       m_undo_file_seq{FlatFileSeq{m_opts.blocks_dir, "rev", UNDOFILE_CHUNK_SIZE}},
-      m_interrupt{interrupt} {}
+      m_interrupt{interrupt}
+{
+    RenameBetaBlockFiles(m_opts.blocks_dir);
+}
 
 class ImportingNow
 {
@@ -1049,7 +1090,7 @@ void ImportBlocks(ChainstateManager& chainman, std::vector<fs::path> vImportFile
             if (file.IsNull()) {
                 break; // This error is logged in OpenBlockFile
             }
-            LogPrintf("Reindexing block file blk%05u.dat...\n", (unsigned int)nFile);
+            LogPrintf("Reindexing block file jump%05u.dat...\n", (unsigned int)nFile);
             chainman.LoadExternalBlockFile(file, &pos, &blocks_with_unknown_parent);
             if (chainman.m_interrupt) {
                 LogPrintf("Interrupt requested. Exit %s\n", __func__);

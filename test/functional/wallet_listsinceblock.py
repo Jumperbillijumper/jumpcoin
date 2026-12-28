@@ -181,8 +181,8 @@ class ListSinceBlockTest(BitcoinTestFramework):
         self.join_network()
 
         # Renaming the block file to induce unsuccessful block read
-        blk_dat = (self.nodes[0].blocks_path / "blk00000.dat")
-        blk_dat_moved = blk_dat.rename(self.nodes[0].blocks_path / "blk00000.dat.moved")
+        blk_dat = (self.nodes[0].blocks_path / "jump00000.dat")
+        blk_dat_moved = blk_dat.rename(self.nodes[0].blocks_path / "jump00000.dat.moved")
         assert not blk_dat.exists()
 
         # listsinceblock(nodes1_last_blockhash) should now fail as blocks are not accessible
@@ -190,7 +190,7 @@ class ListSinceBlockTest(BitcoinTestFramework):
             self.nodes[0].listsinceblock, nodes1_last_blockhash)
 
         # Restoring block file
-        blk_dat_moved.rename(self.nodes[0].blocks_path / "blk00000.dat")
+        blk_dat_moved.rename(self.nodes[0].blocks_path / "jump00000.dat")
         assert blk_dat.exists()
 
     def test_double_spend(self):

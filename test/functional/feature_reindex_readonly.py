@@ -27,11 +27,11 @@ class BlockstoreReindexTest(BitcoinTestFramework):
         block_count = self.nodes[0].getblockcount()
         self.stop_node(0)
 
-        assert (self.nodes[0].chain_path / "blocks" / "blk00000.dat").exists()
-        assert (self.nodes[0].chain_path / "blocks" / "blk00001.dat").exists()
+        assert (self.nodes[0].chain_path / "blocks" / "jump00000.dat").exists()
+        assert (self.nodes[0].chain_path / "blocks" / "jump00001.dat").exists()
 
         self.log.debug("Make the first block file read-only")
-        filename = self.nodes[0].chain_path / "blocks" / "blk00000.dat"
+        filename = self.nodes[0].chain_path / "blocks" / "jump00000.dat"
         filename.chmod(stat.S_IREAD)
 
         undo_immutable = lambda: None
