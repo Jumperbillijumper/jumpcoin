@@ -10,6 +10,7 @@
 #include <node/miner.h>
 #include <pow.h>
 #include <random.h>
+#include <script/interpreter.h>
 #include <test/util/random.h>
 #include <test/util/script.h>
 #include <test/util/setup_common.h>
@@ -362,5 +363,144 @@ BOOST_AUTO_TEST_CASE(witness_commitment_index)
     pblock.vtx[0] = MakeTransactionRef(std::move(txCoinbase));
 
     BOOST_CHECK_EQUAL(GetWitnessCommitmentIndex(pblock), 2);
+}
+
+// Jumpcoin: the three rules below are enforced by 13.2 in every block. If this client stops
+// enforcing one of them, a single crafted block splits it from 13.2 nodes.
+
+/** Regtest chain with one block. Cheaper than TestChain100Setup, as every block needs scrypt proof of work. */
+struct CompatSetup : public RegTestingSetup {
+    CKey coinbaseKey;
+    CScript script_pub_key;
+    CTransactionRef first_coinbase;
+
+    CompatSetup()
+    {
+        SetMockTime(1700000000); // Protocol V3 active, V3.1 and V3.2 not
+        coinbaseKey.MakeNewKey(/*fCompressed=*/true);
+        script_pub_key = CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG;
+        first_coinbase = MineBlock({}).vtx[0];
+        BOOST_REQUIRE_EQUAL(WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Height()), 1);
+    }
+
+    CBlock CreateBlock(const std::vector<CMutableTransaction>& txs)
+    {
+        SetMockTime(GetTime() + 16);
+        CBlock block{BlockAssembler{m_node.chainman->ActiveChainstate(), nullptr, {}}.CreateNewBlock(script_pub_key)->block};
+        for (const auto& tx : txs) block.vtx.push_back(MakeTransactionRef(tx));
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+        return block;
+    }
+
+    CBlock MineBlock(const std::vector<CMutableTransaction>& txs)
+    {
+        CBlock block{CreateBlock(txs)};
+        while (!CheckProofOfWork(block.GetPoWHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+        m_node.chainman->ProcessNewBlock(std::make_shared<const CBlock>(block), /*force_processing=*/true, /*min_pow_checked=*/true, nullptr);
+        return block;
+    }
+};
+
+BOOST_FIXTURE_TEST_CASE(compat_13_2_tx_time_after_block_time, CompatSetup)
+{
+    Chainstate& chainstate{m_node.chainman->ActiveChainstate()};
+    CMutableTransaction tx;
+    tx.version = 1;
+    tx.vin.emplace_back(COutPoint{first_coinbase->GetHash(), 0});
+    tx.vout.emplace_back(11 * CENT, script_pub_key);
+    CBlock block{CreateBlock({tx})};
+
+    const auto check = [&](int64_t tx_time) {
+        tx.nTime = tx_time;
+        block.vtx[1] = MakeTransactionRef(tx);
+        BlockValidationState state;
+        CheckBlock(block, state, m_node.chainman->GetConsensus(), chainstate, /*fCheckPOW=*/false, /*fCheckMerkleRoot=*/false);
+        return state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(check(block.GetBlockTime()), "");
+    BOOST_CHECK_EQUAL(check(block.GetBlockTime() + 1), "bad-tx-time");
+}
+
+BOOST_FIXTURE_TEST_CASE(compat_13_2_non_canonical_pubkey, CompatSetup)
+{
+    const auto accepted = [&](const CMutableTransaction& tx) {
+        const uint256 hash{MineBlock({tx}).GetHash()};
+        return hash == WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip()->GetBlockHash());
+    };
+
+    // An empty signature makes CHECKSIG push false without looking at the key, so both outputs are
+    // spendable unless the encoding of the key itself is checked.
+    const CScript good_key{CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG << OP_NOT};
+    const CScript bad_key{CScript() << std::vector<unsigned char>(5, 0x02) << OP_CHECKSIG << OP_NOT};
+
+    CMutableTransaction fund;
+    fund.version = 1;
+    fund.vin.emplace_back(COutPoint{first_coinbase->GetHash(), 0});
+    fund.vout.emplace_back(CENT, good_key);
+    fund.vout.emplace_back(CENT, bad_key);
+    std::vector<unsigned char> sig;
+    BOOST_REQUIRE(coinbaseKey.Sign(SignatureHash(script_pub_key, fund, 0, SIGHASH_ALL, 0, SigVersion::BASE), sig));
+    sig.push_back(SIGHASH_ALL);
+    fund.vin[0].scriptSig << sig;
+    BOOST_REQUIRE(accepted(fund));
+
+    const auto spend = [&](uint32_t n) {
+        CMutableTransaction tx;
+        tx.version = 1;
+        tx.vin.emplace_back(COutPoint{fund.GetHash(), n}, CScript() << OP_0);
+        tx.vout.emplace_back(CENT / 2, script_pub_key);
+        return accepted(tx);
+    };
+    BOOST_CHECK(!spend(1));
+    BOOST_CHECK(spend(0));
+}
+
+BOOST_FIXTURE_TEST_CASE(compat_13_2_pos_coinbase_single_output, CompatSetup)
+{
+    LOCK(::cs_main);
+    const Consensus::Params& consensus{m_node.chainman->GetConsensus()};
+    Chainstate& chainstate{m_node.chainman->ActiveChainstate()};
+    CBlockIndex* tip{chainstate.m_chain.Tip()};
+    const int64_t block_time{(tip->GetBlockTime() | consensus.nStakeTimestampMask) + 1};
+    SetMockTime(block_time);
+
+    const auto check = [&](bool with_commitment) {
+        CMutableTransaction coinbase;
+        coinbase.version = 1;
+        coinbase.nTime = block_time;
+        coinbase.vin.resize(1);
+        coinbase.vin[0].scriptSig = CScript() << tip->nHeight + 1 << OP_0;
+        coinbase.vout.resize(1);
+        coinbase.vout[0].SetEmpty();
+        if (with_commitment) {
+            std::vector<unsigned char> commitment(36, 0);
+            commitment[0] = 0xaa; commitment[1] = 0x21; commitment[2] = 0xa9; commitment[3] = 0xed;
+            coinbase.vout.emplace_back(0, CScript() << OP_RETURN << commitment);
+        }
+        CMutableTransaction coinstake;
+        coinstake.version = 1;
+        coinstake.nTime = block_time;
+        // Nonexistent kernel: a block that gets past the coinbase checks fails in ConnectBlock() instead
+        coinstake.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        coinstake.vout.resize(2);
+        coinstake.vout[0].SetEmpty();
+        coinstake.vout[1] = CTxOut{CENT, CScript() << ToByteVector(coinbaseKey.GetPubKey()) << OP_CHECKSIG};
+
+        CBlock block;
+        block.nVersion = 7;
+        block.hashPrevBlock = tip->GetBlockHash();
+        block.nTime = block_time;
+        block.nBits = GetNextTargetRequired(tip, consensus, /*fProofOfStake=*/true);
+        block.nFlags = CBlockIndex::BLOCK_PROOF_OF_STAKE;
+        block.vtx = {MakeTransactionRef(coinbase), MakeTransactionRef(coinstake)};
+        block.hashMerkleRoot = BlockMerkleRoot(block);
+        BOOST_REQUIRE(coinbaseKey.Sign(block.GetHash(), block.vchBlockSig));
+
+        BlockValidationState state;
+        TestBlockValidity(state, m_node.chainman->GetParams(), chainstate, block, tip);
+        return state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(check(/*with_commitment=*/false), "stake-prevout-not-exist");
+    BOOST_CHECK_EQUAL(check(/*with_commitment=*/true), "bad-cb-not-empty");
 }
 BOOST_AUTO_TEST_SUITE_END()

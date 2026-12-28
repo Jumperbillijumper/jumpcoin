@@ -2156,7 +2156,8 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Blackcoin: needed for sigs
     // BIP16 and DERSIG (BIP66) is always active
     // Blackcoin also requires low S in sigs
-    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_LOW_S};
+    // Jumpcoin: 13.2 also requires canonical public keys in every block
+    uint32_t flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_DERKEY | SCRIPT_VERIFY_LOW_S};
 
     const auto it{consensusparams.script_flag_exceptions.find(*Assert(block_index.phashBlock))};
     if (it != consensusparams.script_flag_exceptions.end()) {
@@ -3885,8 +3886,9 @@ bool CheckBlock(const CBlock& block, BlockValidationState& state, const Consensu
                                  strprintf("Transaction check failed (tx hash %s) %s", tx->GetHash().ToString(), tx_state.GetDebugMessage()));
         }
 
-        // Check transaction timestamp for v1 txs (v2+ txs have no serialized nTime; gated on Protocol V3.2 so 26.2 and 28.4 stay aligned before activation)
-        if (consensusParams.IsProtocolV3_2(block.GetBlockTime()) && static_cast<int32_t>(tx->version) < 2 && tx->nTime && block.GetBlockTime() < (int64_t)tx->nTime)
+        // Jumpcoin: 13.2 enforces this in every block, so it must not wait for Protocol V3.2
+        // (v2+ txs have no serialized nTime and deserialize with nTime == 0).
+        if (static_cast<int32_t>(tx->version) < 2 && block.GetBlockTime() < (int64_t)tx->nTime)
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-tx-time", strprintf("%s : block timestamp earlier than transaction timestamp", __func__));
     }
     unsigned int nSigOps = 0;
@@ -4167,6 +4169,13 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
             !std::equal(expect.begin(), expect.end(), block.vtx[0]->vin[0].scriptSig.begin())) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-height", "block height mismatch in coinbase");
         }
+    }
+
+    // Jumpcoin: until SegWit activates, a proof-of-stake coinbase must have exactly one (empty)
+    // output, as in 13.2. CheckBlock() is context-free and tolerates an extra witness commitment.
+    if (block.IsProofOfStake() && block.vtx[0]->vout.size() != 1 &&
+        !DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-not-empty", "witness commitment in proof-of-stake coinbase before segwit activation");
     }
 
     // Validation for witness commitments.
