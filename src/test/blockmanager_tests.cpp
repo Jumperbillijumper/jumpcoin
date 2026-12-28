@@ -17,6 +17,11 @@
 #include <test/util/logging.h>
 #include <test/util/setup_common.h>
 
+#include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+
 using node::BLOCK_SERIALIZATION_HEADER_SIZE;
 using node::BlockManager;
 using node::KernelNotifications;
@@ -38,7 +43,7 @@ BOOST_AUTO_TEST_CASE(blockmanager_find_block_pos)
     // simulate adding a genesis block normally
     BOOST_CHECK_EQUAL(blockman.SaveBlockToDisk(params->GenesisBlock(), 0).nPos, BLOCK_SERIALIZATION_HEADER_SIZE);
     // simulate what happens during reindex
-    // simulate a well-formed genesis block being found at offset 8 in the blk00000.dat file
+    // simulate a well-formed genesis block being found at offset 8 in the jump00000.dat file
     // the block is found at offset 8 because there is an 8 byte serialization header
     // consisting of 4 magic bytes + 4 length bytes before each block in a well-formed blk file.
     const FlatFilePos pos{0, BLOCK_SERIALIZATION_HEADER_SIZE};
@@ -51,6 +56,53 @@ BOOST_AUTO_TEST_CASE(blockmanager_find_block_pos)
     // add another 8 bytes for the second block's serialization header and we get 293 + 8 = 301
     FlatFilePos actual{blockman.SaveBlockToDisk(params->GenesisBlock(), 1)};
     BOOST_CHECK_EQUAL(actual.nPos, BLOCK_SERIALIZATION_HEADER_SIZE + ::GetSerializeSize(TX_WITH_WITNESS(params->GenesisBlock())) + BLOCK_SERIALIZATION_HEADER_SIZE);
+}
+
+// Jumpcoin: block files of the v28 betas are renamed to the 13.2 file name
+BOOST_AUTO_TEST_CASE(blockmanager_rename_beta_block_files)
+{
+    const auto params{CreateChainParams(ArgsManager{}, ChainType::MAIN)};
+    KernelNotifications notifications{*Assert(m_node.shutdown), m_node.exit_status, *Assert(m_node.warnings)};
+    const fs::path dir{m_args.GetBlocksDirPath()};
+    const BlockManager::Options blockman_opts{
+        .chainparams = *params,
+        .blocks_dir = dir,
+        .notifications = notifications,
+    };
+    const auto write = [&](const char* name, const std::string& content) {
+        std::ofstream{dir / name} << content;
+    };
+    const auto read = [&](const char* name) {
+        std::ifstream file{dir / name};
+        return std::string{std::istreambuf_iterator<char>{file}, {}};
+    };
+    const auto start = [&] { BlockManager{*Assert(m_node.shutdown), blockman_opts}; };
+
+    // jump00000.dat without blk00000.dat is what an interrupted run leaves behind
+    write("jump00000.dat", "zero");
+    write("blk00001.dat", "one");
+    write("blk00002.dat", "two");
+    write("rev00001.dat", "undo");
+    write("blk0000x.dat", "other");
+    write("blk00003.dat.bak", "backup");
+    start();
+    BOOST_CHECK_EQUAL(read("jump00000.dat"), "zero");
+    BOOST_CHECK_EQUAL(read("jump00001.dat"), "one");
+    BOOST_CHECK_EQUAL(read("jump00002.dat"), "two");
+    BOOST_CHECK_EQUAL(read("rev00001.dat"), "undo");
+    BOOST_CHECK_EQUAL(read("blk0000x.dat"), "other");
+    BOOST_CHECK_EQUAL(read("blk00003.dat.bak"), "backup");
+    BOOST_CHECK(!fs::exists(dir / "blk00001.dat"));
+    BOOST_CHECK(!fs::exists(dir / "blk00002.dat"));
+
+    // Never overwrite a file, and rename nothing at all if one target exists
+    write("blk00002.dat", "new two");
+    write("blk00003.dat", "three");
+    BOOST_CHECK_THROW(start(), std::runtime_error);
+    BOOST_CHECK_EQUAL(read("jump00002.dat"), "two");
+    BOOST_CHECK_EQUAL(read("blk00002.dat"), "new two");
+    BOOST_CHECK_EQUAL(read("blk00003.dat"), "three");
+    BOOST_CHECK(!fs::exists(dir / "jump00003.dat"));
 }
 
 // Blackcoin

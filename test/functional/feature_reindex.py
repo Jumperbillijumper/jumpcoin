@@ -12,6 +12,7 @@
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.messages import MAGIC_BYTES
+from test_framework.test_node import ErrorMatch
 from test_framework.util import (
     assert_equal,
     util_xor,
@@ -97,6 +98,36 @@ class ReindexTest(BitcoinTestFramework):
             node.wait_for_rpc_connection(wait_for_import=False)
         node.stop_node()
 
+    # Jumpcoin: the v28 betas stored blocks as blk*.dat
+    def rename_beta_block_files(self):
+        node = self.nodes[0]
+        jump0 = node.blocks_path / "jump00000.dat"
+        blk0 = node.blocks_path / "blk00000.dat"
+        self.start_node(0)
+        block_count = node.getblockcount()
+        best_block = node.getbestblockhash()
+        self.stop_node(0)
+
+        self.log.info("Block files of a beta version are renamed at startup, without a reindex")
+        jump0.rename(blk0)
+        with node.assert_debug_log(["Renaming 1 block files"], unexpected_msgs=["Reindexing block file"]):
+            self.start_node(0)
+        assert_equal(node.getblockcount(), block_count)
+        assert_equal(node.getblock(best_block)["height"], block_count)
+        assert jump0.is_file()
+        assert not blk0.exists()
+        self.stop_node(0)
+
+        self.log.info("The node refuses to start instead of overwriting an existing file")
+        blk0.write_bytes(b"beta")
+        size = jump0.stat().st_size
+        node.assert_start_raises_init_error(
+            expected_msg="Cannot rename block file blk00000.dat to jump00000.dat",
+            match=ErrorMatch.PARTIAL_REGEX)
+        assert_equal(blk0.read_bytes(), b"beta")
+        assert_equal(jump0.stat().st_size, size)
+        blk0.unlink()
+
     def run_test(self):
         self.reindex(False)
         self.reindex(True)
@@ -105,6 +136,7 @@ class ReindexTest(BitcoinTestFramework):
 
         self.out_of_order()
         self.continue_reindex_after_shutdown()
+        self.rename_beta_block_files()
 
 
 if __name__ == '__main__':
